@@ -1,12 +1,35 @@
+# Secrets: never commit real settings
 .env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
 venv/
 env/
+
+# Runtime data
+.cache/
+.runtime/
+reporun-sessions/
+/tmp/
+
+# Python
 __pycache__/
 *.pyc
 *.pyo
+
+# Logs, OS and editor files
+*.log
 .DS_Store
-/tmp/
-reporun-sessions/
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Personal files
 personal_notes/
 *.pdf
 *.txt
