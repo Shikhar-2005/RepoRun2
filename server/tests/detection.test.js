@@ -2,7 +2,7 @@ const { makeRepo } = require('./helpers/setup');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { detect } = require('../services/detectionEngine');
-const { templates, parseNodeVersion, parsePythonVersion } = require('../utils/dockerTemplates');
+const { templates, parseNodeVersion, parsePythonVersion, parsePhpVersion } = require('../utils/dockerTemplates');
 
 /** Detect a stack and check the listed fields. */
 function expect(name, files, expected) {
@@ -48,6 +48,10 @@ expect('Go app', {
   'go.mod': 'module x\n\ngo 1.22\nrequire github.com/gin-gonic/gin v1.9.0\n', 'cmd/server/main.go': 'package main\n',
 }, { language: 'go', framework: 'gin', startCommand: 'go run ./cmd/server', version: '1.22' });
 
+expect('PHP app served from its web folder', {
+  'composer.json': { require: { php: '^8.4' } }, 'web/index.php': '',
+}, { language: 'php', startCommand: 'php -S 0.0.0.0:8000 -t web', version: '^8.4', confidence: 'medium' });
+
 expect('static site', { 'index.html': '<h1>Hi</h1>' }, { language: 'html', confidence: 'high', port: 80 });
 
 expect('unknown repository', { 'notes.txt': 'hello' }, { language: 'unknown', confidence: 'low', startCommand: null });
@@ -80,6 +84,8 @@ test('language versions', () => {
   assert.equal(parseNodeVersion(null), '22');
   assert.equal(parsePythonVersion('^3.10'), '3.10');
   assert.equal(parsePythonVersion('>=3.8'), '3.12');
+  assert.equal(parsePhpVersion('^8.4'), '8.4');
+  assert.equal(parsePhpVersion('>=7.4'), '8.3');
 });
 
 test('templates do not require a lockfile and expose the right port', () => {
@@ -90,6 +96,7 @@ test('templates do not require a lockfile and expose the right port', () => {
   const gradle = templates.java({ packageManager: 'gradle', startCommand: 'gradle run' });
   assert.match(gradle, /FROM gradle:8-jdk21/);
   assert.match(gradle, /assemble --no-daemon/);
+  assert.match(templates.java({ packageManager: 'maven', hasWrapper: true }), /MAVEN_CONFIG= \.\/mvnw/);
   for (const [name, template] of Object.entries(templates)) {
     const text = template({ startCommand: 'run', port: 1234 });
     assert.match(text, /^FROM \S+/m, name);

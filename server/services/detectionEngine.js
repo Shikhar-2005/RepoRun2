@@ -464,21 +464,22 @@ function detectRuby(dir) {
 
 function detectPhp(dir) {
   const composer = readJson(dir, 'composer.json');
-  const publicIndex = exists(dir, 'public', 'index.php');
-  const rootIndex = exists(dir, 'index.php');
-  if (!composer && !rootIndex) return null;
+  const folder = ['public', '.', 'web', 'htdocs', 'www'].find(name => exists(dir, name, 'index.php'));
+  if (!composer && folder !== '.') return null;
+  const version = (composer && composer.require && composer.require.php) || null;
 
   if (exists(dir, 'artisan')) {
     return {
-      language: 'php', framework: 'laravel', packageManager: 'composer', confidence: 'medium', files: ['composer.json'],
+      language: 'php', framework: 'laravel', version, packageManager: 'composer', confidence: 'medium', files: ['composer.json'],
       startCommand: 'php artisan migrate --force; php artisan serve --host 0.0.0.0 --port 8000',
     };
   }
   return {
     language: 'php',
+    version,
     packageManager: composer ? 'composer' : null,
-    startCommand: publicIndex || rootIndex ? `php -S 0.0.0.0:8000 -t ${publicIndex ? 'public' : '.'}` : null,
-    confidence: publicIndex || rootIndex ? 'medium' : 'low',
+    startCommand: folder ? `php -S 0.0.0.0:8000 -t ${folder}` : null,
+    confidence: folder ? 'medium' : 'low',
     files: [composer ? 'composer.json' : 'index.php'],
   };
 }

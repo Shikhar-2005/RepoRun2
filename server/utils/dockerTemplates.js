@@ -25,6 +25,12 @@ function parsePythonVersion(text) {
   return `3.${match[1]}`;
 }
 
+/** Newer 8.x versions when a project asks for one, otherwise 8.3. */
+function parsePhpVersion(text) {
+  const minors = [...String(text || '').matchAll(/8\.(\d+)/g)].map(match => parseInt(match[1], 10)).filter(n => n < 10);
+  return `8.${Math.max(3, ...minors)}`;
+}
+
 /** Express apps with an index.html beside them often forget to serve it. */
 function staticFrontendWrapper(entryFile) {
   return `const http = require("http");
@@ -131,9 +137,10 @@ CMD ${shellCommand(detection.startCommand || 'cargo run --release')}
   java(detection) {
     const wanted = parseInt(String(detection.version || '').replace(/^1\./, ''), 10) || 21;
     const jdk = wanted <= 17 ? 17 : wanted <= 21 ? 21 : 25;
+    // The image sets MAVEN_CONFIG, which wrapper scripts misread as a command.
     const maven = detection.packageManager !== 'gradle';
     const tool = maven
-      ? (detection.hasWrapper ? 'chmod +x mvnw && ./mvnw' : 'mvn')
+      ? (detection.hasWrapper ? 'chmod +x mvnw && MAVEN_CONFIG= ./mvnw' : 'mvn')
       : (detection.hasWrapper ? 'chmod +x gradlew && ./gradlew' : 'gradle');
     return `FROM ${maven ? `maven:3-eclipse-temurin-${jdk}` : `gradle:8-jdk${Math.min(jdk, 21)}`}
 
@@ -166,7 +173,7 @@ CMD ${shellCommand(detection.startCommand || 'bundle exec rails server -b 0.0.0.
     const composer = detection.packageManager === 'composer'
       ? 'COPY --from=composer:2 /usr/bin/composer /usr/bin/composer\nRUN COMPOSER_ALLOW_SUPERUSER=1 composer install --no-interaction --ignore-platform-reqs\n'
       : '';
-    return `FROM php:8.3-cli
+    return `FROM php:${parsePhpVersion(detection.version)}-cli
 
 RUN apt-get update && apt-get install -y --no-install-recommends git unzip libpq-dev && rm -rf /var/lib/apt/lists/* && docker-php-ext-install pdo_mysql mysqli pdo_pgsql
 WORKDIR /app
@@ -263,4 +270,4 @@ function serviceEnvVars(services) {
   return env;
 }
 
-module.exports = { templates, fallbackTemplate, SERVICES, serviceEnvVars, parseNodeVersion, parsePythonVersion, shellCommand };
+module.exports = { templates, fallbackTemplate, SERVICES, serviceEnvVars, parseNodeVersion, parsePythonVersion, parsePhpVersion, shellCommand };

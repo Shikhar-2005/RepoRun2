@@ -84,6 +84,26 @@ const checks = {
     assert.match((await page(session)).text, /Python/);
     return session;
   },
+  'Go app': async () => {
+    const session = await runRepo('https://github.com/heroku/go-getting-started');
+    assert.match((await page(session)).text, /Go/);
+    return session;
+  },
+  'PHP app': async () => {
+    const session = await runRepo('https://github.com/heroku/php-getting-started');
+    assert.match((await page(session)).text, /PHP/);
+    return session;
+  },
+  'Java app with a database': async () => {
+    const session = await runRepo('https://github.com/heroku/java-getting-started');
+    assert.match((await page(session)).text, /Java/);
+    return session;
+  },
+  'Rails app with a database': async () => {
+    const session = await runRepo('https://github.com/heroku/ruby-getting-started');
+    assert.match((await page(session)).text, /Ruby/);
+    return session;
+  },
   'own Dockerfile': async () => {
     const session = await runRepo('https://github.com/docker/welcome-to-docker');
     assert.equal(session.source, 'dockerfile');
