@@ -1,17 +1,19 @@
 {
-  "name": "reporun",
-  "version": "1.0.0",
-  "description": "RepoRun: Instantly run any GitHub repository in a secure, sandboxed browser workspace.",
+  "name": "reporun2",
+  "version": "3.0.0",
+  "description": "Run any GitHub repository in Docker with one click.",
   "private": true,
   "scripts": {
-    "dev": "cd backend && npm run dev",
-    "start": "cd backend && npm start",
-    "test": "cd backend && npm test"
+    "setup": "npm --prefix server install",
+    "dev": "npm --prefix server run dev",
+    "start": "npm --prefix server start",
+    "test": "npm --prefix server test",
+    "test:docker": "npm --prefix server run test:docker"
   },
-  "author": "Shikhar-2005",
+  "author": "Shikhar Srivastava",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Shikhar-2005/RepoRun.git"
+    "url": "https://github.com/Shikhar-2005/RepoRun2.git"
   }
 }

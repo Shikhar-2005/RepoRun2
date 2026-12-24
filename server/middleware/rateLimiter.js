@@ -1,31 +1,28 @@
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const config = require('../config');
 
-/**
- * Global rate limiter — caps requests per IP within a sliding window.
- */
-const globalLimiter = rateLimit({
-  windowMs: config.rateLimitWindowMs,
-  max: config.rateLimitMaxRequests,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    error: 'Too many requests — please try again later.',
-    retryAfterSeconds: Math.ceil(config.rateLimitWindowMs / 1000),
-  },
-});
+function limiter(windowMs, max, message) {
+  return rateLimit({
+    windowMs,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { status: 'error', message, error: { message, code: 'RATE_LIMITED' } },
+  });
+}
 
-/**
- * Stricter limiter for repo-run endpoints (expensive operations).
- */
-const runLimiter = rateLimit({
-  windowMs: 5 * 60 * 1000, // 5 minutes
-  max: 10,                   // 10 runs per 5 min per IP
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    error: 'Run limit reached — please wait before starting another session.',
-  },
-});
+/** All API calls. High enough for the dashboard's regular refreshes. */
+const globalLimiter = limiter(
+  config.rateLimitWindowMs,
+  config.rateLimitMaxRequests,
+  'Too many requests. Please try again later.',
+);
+
+/** Calls that clone, build or use the AI service. */
+const runLimiter = limiter(
+  5 * 60 * 1000,
+  config.runLimitMax,
+  'Run limit reached. Please wait a few minutes before starting another.',
+);
 
 module.exports = { globalLimiter, runLimiter };

@@ -1,58 +1,34 @@
+/** /api/sessions and /api/session: list, inspect and stop sessions. */
+
 const express = require('express');
+const sessions = require('../services/sessionManager');
+const { AppError } = require('../utils/errors');
+
 const router = express.Router();
-const logger = require('../utils/logger');
 
-/**
- * GET /api/sessions
- * List all active sessions.
- */
-router.get('/', (_req, res) => {
-  const sessionManager = require('../services/sessionManager');
-  const sessions = sessionManager.listAll();
-  res.json({ sessions });
-});
+function find(req) {
+  const session = sessions.get(req.params.id);
+  if (!session) throw new AppError('Session not found', { status: 404, code: 'NOT_FOUND' });
+  return session;
+}
 
-/**
- * GET /api/session/:id
- * Get details for a single session.
- */
-router.get('/:id', (req, res) => {
-  const sessionManager = require('../services/sessionManager');
-  const session = sessionManager.get(req.params.id);
-  if (!session) {
-    return res.status(404).json({ error: { message: 'Session not found', code: 'NOT_FOUND' } });
+router.get('/', (_req, res) => res.json({ sessions: sessions.listAll() }));
+
+router.get('/:id', (req, res, next) => {
+  try {
+    const session = find(req);
+    sessions.touch(session);
+    res.json({ session: sessions.toPublic(session) });
+  } catch (err) {
+    next(err);
   }
-  res.json({ session });
 });
 
-/**
- * DELETE /api/session/:id
- * Stop and cleanup a session (container + clone).
- */
 router.delete('/:id', async (req, res, next) => {
   try {
-    const sessionManager = require('../services/sessionManager');
-    const sandboxOrchestrator = require('../services/sandboxOrchestrator');
-
-    const session = sessionManager.get(req.params.id);
-    if (!session) {
-      return res.status(404).json({ error: { message: 'Session not found', code: 'NOT_FOUND' } });
-    }
-
-    // Stop & remove container
-    if (session.containerId) {
-      await sandboxOrchestrator.stopContainer(session.containerId, session);
-    }
-
-    if (session.clonePath) {
-      const repoFetcher = require('../services/repoFetcher');
-      await repoFetcher.cleanup(session.clonePath);
-    }
-
-    sessionManager.remove(req.params.id);
-    logger.info('Session stopped', { sessionId: req.params.id });
-
-    res.json({ status: 'stopped', sessionId: req.params.id });
+    const session = find(req);
+    await sessions.stop(session);
+    res.json({ status: 'stopped', sessionId: session.id });
   } catch (err) {
     next(err);
   }

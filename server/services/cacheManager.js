@@ -1,11 +1,9 @@
 /**
- * Cache Manager — per-repo resolution caching.
+ * Cache Manager: remembers what worked for each repository, such as the chosen
+ * package, start command, or an AI-written Dockerfile that built successfully.
  *
- * Community-trained: once a human resolves something for a repo
- * (a start command, a package choice, env var names), that resolution
- * is stored and reused for every future user of that same repo.
- *
- * MVP uses JSON file storage. Production would use Redis/DB.
+ * Only the fields listed below are saved. Environment variable values are
+ * never written to disk.
  */
 
 const fs = require('fs');
@@ -13,118 +11,68 @@ const path = require('path');
 const config = require('../config');
 const logger = require('../utils/logger');
 
-const CACHE_FILE = path.join(config.cacheDir, 'repo-resolutions.json');
+const CACHE_FILE = path.join(config.cacheDir, 'repo-setups.json');
+const SAVED_FIELDS = ['selectedPackage', 'startCommand', 'gpuChoice', 'dockerfile', 'commit', 'stack', 'explanation', 'requiredEnvs'];
+const MAX_ENTRIES = 500;
 
-/** @type {Map<string, Object>} In-memory cache */
-let cache = new Map();
+let cache = load();
 
-// ── Load cache from disk on startup ──
-function loadCache() {
+function load() {
   try {
-    if (fs.existsSync(CACHE_FILE)) {
-      const data = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf-8'));
-      cache = new Map(Object.entries(data));
-      logger.info('Cache loaded', { entries: cache.size });
-    }
+    return new Map(Object.entries(JSON.parse(fs.readFileSync(CACHE_FILE, 'utf-8'))));
   } catch (err) {
-    logger.warn('Failed to load cache', { error: err.message });
-    cache = new Map();
+    if (err.code !== 'ENOENT') logger.warn('Cache could not be read; starting empty', { error: err.message });
+    return new Map();
   }
 }
 
-// ── Persist cache to disk ──
-function saveCache() {
+function save() {
   try {
-    const dir = path.dirname(CACHE_FILE);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const data = Object.fromEntries(cache);
-    fs.writeFileSync(CACHE_FILE, JSON.stringify(data, null, 2), 'utf-8');
+    fs.mkdirSync(config.cacheDir, { recursive: true });
+    const temporary = `${CACHE_FILE}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(Object.fromEntries(cache), null, 2));
+    fs.renameSync(temporary, CACHE_FILE);
   } catch (err) {
-    logger.warn('Failed to save cache', { error: err.message });
+    logger.warn('Cache could not be saved', { error: err.message });
   }
 }
 
-/**
- * Get cached resolution for a repo.
- * @param {string} repoKey - "owner/repo"
- * @returns {Object|null}
- */
 function get(repoKey) {
   const entry = cache.get(repoKey);
-  if (entry) {
-    entry.hitCount = (entry.hitCount || 0) + 1;
-    entry.lastAccessedAt = new Date().toISOString();
-    logger.info('Cache hit', { repoKey, hitCount: entry.hitCount });
-    return entry;
-  }
-  return null;
+  if (!entry) return null;
+  entry.hitCount = (entry.hitCount || 0) + 1;
+  save();
+  return { ...entry };
 }
 
-/**
- * Store a resolution for a repo.
- * @param {string} repoKey - "owner/repo"
- * @param {Object} data - Resolution data
- */
 function set(repoKey, data) {
   const existing = cache.get(repoKey) || {};
-  cache.set(repoKey, {
-    ...existing,
-    ...data,
-    hitCount: existing.hitCount || 0,
-    createdAt: existing.createdAt || new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  });
-
-  // Debounced save
-  saveCache();
-  logger.info('Cache updated', { repoKey });
-}
-
-/**
- * Delete cache for a specific repo.
- */
-function remove(repoKey) {
+  const now = new Date().toISOString();
+  const entry = { hitCount: existing.hitCount || 0, createdAt: existing.createdAt || now, updatedAt: now };
+  for (const field of SAVED_FIELDS) {
+    if (data[field] !== undefined && data[field] !== null) entry[field] = data[field];
+  }
   cache.delete(repoKey);
-  saveCache();
+  cache.set(repoKey, entry);
+  while (cache.size > MAX_ENTRIES) cache.delete(cache.keys().next().value);
+  save();
 }
 
-/**
- * Get all cached repo keys.
- */
-function listAll() {
-  return Array.from(cache.entries()).map(([key, value]) => ({
-    repoKey: key,
-    hitCount: value.hitCount || 0,
-    createdAt: value.createdAt,
-    updatedAt: value.updatedAt,
-  }));
+function remove(repoKey) {
+  const removed = cache.delete(repoKey);
+  if (removed) save();
+  return removed;
 }
 
-/**
- * Get cache statistics.
- */
+function clear() {
+  cache = new Map();
+  save();
+}
+
 function getStats() {
   let totalHits = 0;
-  for (const entry of cache.values()) {
-    totalHits += entry.hitCount || 0;
-  }
-  return {
-    totalEntries: cache.size,
-    totalHits,
-  };
+  for (const entry of cache.values()) totalHits += entry.hitCount || 0;
+  return { totalEntries: cache.size, totalHits };
 }
 
-/**
- * Clear the entire cache.
- */
-function clear() {
-  cache.clear();
-  saveCache();
-}
-
-// Load on module init
-loadCache();
-
-module.exports = { get, set, remove, listAll, getStats, clear };
+module.exports = { get, set, remove, clear, getStats };

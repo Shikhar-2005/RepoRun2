@@ -1,200 +1,211 @@
 /**
- * Session Manager — tracks all active sessions with metadata,
- * handles lifecycle, timeouts, and cleanup.
+ * Session Manager: tracks each run from clone to shutdown, including its
+ * progress events, open questions and cleanup.
  */
 
-const { v4: uuidv4 } = require('uuid');
+const crypto = require('crypto');
+const { EventEmitter } = require('events');
 const config = require('../config');
 const logger = require('../utils/logger');
+const { AppError, StoppedError } = require('../utils/errors');
 
-/** @type {Map<string, Object>} */
+const FINISHED = new Set(['error', 'stopped', 'completed']);
+const MAX_EVENTS = 3000;
+
 const sessions = new Map();
 
-/** @type {Map<string, Object>} Pipeline resume data for paused sessions */
-const pipelineResumeData = new Map();
-
-/**
- * Create a new session.
- */
-function create(owner, repo) {
-  if (sessions.size >= config.maxSessions) {
-    // Try to evict oldest idle session
-    const evicted = evictOldest();
-    if (!evicted) {
-      const err = new Error(`Maximum sessions (${config.maxSessions}) reached`);
-      err.status = 429;
-      err.code = 'MAX_SESSIONS';
-      err.expose = true;
-      throw err;
-    }
+function create(target) {
+  if (sessions.size >= config.maxSessions && !evictFinished()) {
+    throw new AppError(`All ${config.maxSessions} sessions are in use. Stop one from the dashboard first.`, { status: 429, code: 'MAX_SESSIONS' });
   }
 
+  const now = new Date().toISOString();
   const session = {
-    id: uuidv4(),
-    owner,
-    repo,
-    repoKey: `${owner}/${repo}`,
-    status: 'created',          // created | cloning | detecting | configuring | building | running | ready | waiting_for_input | error | stopped
-    createdAt: new Date().toISOString(),
-    lastActivityAt: new Date().toISOString(),
-    containerId: null,
+    id: crypto.randomUUID(),
+    owner: target.owner,
+    repo: target.repo,
+    repoKey: `${target.owner}/${target.repo}`,
+    status: 'created',
+    createdAt: now,
+    lastActivityAt: now,
     previewUrl: null,
-    terminalUrl: null,
     ports: null,
-    clonePath: null,
-    serviceContainerIds: [],
-    networkName: null,
-    composeProject: null,
-    composePath: null,
+    containerId: null,
     error: null,
+    notice: null,
+    stack: null,
+    source: null,
+    dockerfile: null,
+    explanation: null,
+    attempts: 0,
+    healHistory: [],
     pendingResolutions: [],
-    detection: null,
-  };
 
+    // Private: never sent to the browser.
+    clonePath: null,
+    runtime: null,
+    secrets: [],
+    events: [],
+    nextEventId: 1,
+    emitter: new EventEmitter().setMaxListeners(0),
+    controller: new AbortController(),
+    question: null,
+    stopping: null,
+    pipeline: null,
+  };
   sessions.set(session.id, session);
   logger.info('Session created', { sessionId: session.id, repo: session.repoKey });
   return session;
 }
 
-/**
- * Get a session by ID.
- */
 function get(sessionId) {
-  const session = sessions.get(sessionId);
-  if (session) {
-    session.lastActivityAt = new Date().toISOString();
-  }
-  return session || null;
+  return sessions.get(sessionId) || null;
 }
 
-/**
- * List all active sessions.
- */
-function listAll() {
-  return Array.from(sessions.values()).map(s => ({
-    id: s.id,
-    owner: s.owner,
-    repo: s.repo,
-    repoKey: s.repoKey,
-    status: s.status,
-    createdAt: s.createdAt,
-    lastActivityAt: s.lastActivityAt,
-    previewUrl: s.previewUrl,
-    terminalUrl: s.terminalUrl,
-    ports: s.ports,
-    error: s.error,
-  }));
-}
-
-/**
- * Update session status and merge additional data.
- */
-function updateStatus(sessionId, status, data = {}) {
-  const session = sessions.get(sessionId);
-  if (!session) return;
-
-  session.status = status;
+function touch(session) {
   session.lastActivityAt = new Date().toISOString();
-  Object.assign(session, data);
-
-  logger.info('Session status updated', { sessionId, status });
 }
 
-/**
- * Remove a session.
- */
-function remove(sessionId) {
-  sessions.delete(sessionId);
-  pipelineResumeData.delete(sessionId);
-  logger.info('Session removed', { sessionId });
+/** The fields that are safe to send to the browser. */
+function toPublic(session) {
+  return {
+    id: session.id,
+    owner: session.owner,
+    repo: session.repo,
+    repoKey: session.repoKey,
+    status: session.status,
+    createdAt: session.createdAt,
+    lastActivityAt: session.lastActivityAt,
+    previewUrl: session.previewUrl,
+    terminalUrl: session.containerId ? `/ws/terminal?sessionId=${session.id}` : null,
+    ports: session.ports,
+    containerId: session.containerId,
+    error: session.error,
+    notice: session.notice,
+    stack: session.stack,
+    source: session.source,
+    dockerfile: session.dockerfile,
+    explanation: session.explanation,
+    attempts: session.attempts,
+    healHistory: session.healHistory,
+    pendingResolutions: session.pendingResolutions,
+  };
 }
 
-/**
- * Store pipeline resume data for a paused session (waiting for user input).
- */
-function setPipelineResume(sessionId, data) {
-  pipelineResumeData.set(sessionId, data);
+function listAll() {
+  return [...sessions.values()].map(toPublic).reverse();
 }
 
-/**
- * Get pipeline resume data.
- */
-function getPipelineResume(sessionId) {
-  return pipelineResumeData.get(sessionId) || null;
+/** Replace any secret values the user entered before text leaves the server. */
+function redact(session, text) {
+  let result = String(text);
+  for (const secret of session.secrets) result = result.split(secret).join('[hidden]');
+  return result;
 }
 
-/**
- * Cleanup expired sessions (called periodically).
- */
-function cleanupExpired() {
-  const now = Date.now();
+function addSecrets(session, envVars = {}) {
+  for (const value of Object.values(envVars)) {
+    // Very short values ("1", "true") would blank out ordinary text.
+    if (value.length >= 6 && !session.secrets.includes(value)) session.secrets.push(value);
+  }
+  session.secrets.sort((a, b) => b.length - a.length);
+}
+
+/** Record a progress event so that late or reconnecting pages can catch up. */
+function emit(session, event) {
+  const stored = { ...event, id: session.nextEventId++ };
+  if (typeof stored.message === 'string') stored.message = redact(session, stored.message).slice(0, 4000);
+  session.events.push(stored);
+  if (session.events.length > MAX_EVENTS) {
+    const oldestLog = session.events.findIndex(item => item.type.endsWith('_log'));
+    session.events.splice(Math.max(oldestLog, 0), 1);
+  }
+  session.emitter.emit('event', stored);
+}
+
+function update(session, status, data = {}) {
+  if (session.stopping) return;
+  Object.assign(session, data, { status });
+  touch(session);
+}
+
+/** Pause until the user answers. Resolves with their answers. */
+function ask(session, resolutions) {
+  if (session.controller.signal.aborted) return Promise.reject(new StoppedError());
+  return new Promise((resolve, reject) => {
+    session.question = { resolve, reject };
+    update(session, 'waiting_for_input', { pendingResolutions: resolutions });
+    emit(session, { type: 'resolution_needed', resolutions });
+  });
+}
+
+function answer(session, answers) {
+  if (!session.question) {
+    throw new AppError('This session is not waiting for input.', { status: 409, code: 'INVALID_STATE' });
+  }
+  const { resolve } = session.question;
+  session.question = null;
+  update(session, 'resuming', { pendingResolutions: [] });
+  emit(session, { type: 'resolution_done' });
+  resolve(answers);
+}
+
+/** Stop everything a session started. Safe to call more than once. */
+function stop(session, reason = 'Session stopped') {
+  if (!session.stopping) session.stopping = doStop(session, reason);
+  return session.stopping;
+}
+
+async function doStop(session, reason) {
+  session.controller.abort();
+  if (session.question) {
+    session.question.reject(new StoppedError());
+    session.question = null;
+  }
+  // Let the pipeline unwind first so that it cannot start anything new.
+  if (session.pipeline) await session.pipeline.catch(() => {});
+
+  const orchestrator = require('./sandboxOrchestrator');
+  const repoFetcher = require('./repoFetcher');
+  await orchestrator.stopRuntime(session.runtime);
+  await repoFetcher.cleanup(session.clonePath);
+
+  session.status = 'stopped';
+  emit(session, { type: 'stopped', message: reason });
+  sessions.delete(session.id);
+  logger.info('Session stopped', { sessionId: session.id, reason });
+}
+
+function evictFinished() {
+  const finished = [...sessions.values()]
+    .filter(session => FINISHED.has(session.status))
+    .sort((a, b) => a.lastActivityAt.localeCompare(b.lastActivityAt))[0];
+  if (!finished) return false;
+  sessions.delete(finished.id);
+  stop(finished, 'Replaced by a newer session').catch(() => {});
+  return true;
+}
+
+/** Stop sessions nobody has used for a while. */
+async function cleanupExpired(now = Date.now()) {
+  const orchestrator = require('./sandboxOrchestrator');
   const timeoutMs = config.sessionTimeoutMinutes * 60 * 1000;
 
-  for (const [id, session] of sessions) {
-    const lastActivity = new Date(session.lastActivityAt).getTime();
-    const age = now - lastActivity;
-
-    if (age > timeoutMs && session.status !== 'waiting_for_input') {
-      logger.info('Session expired', { sessionId: id, ageMinutes: Math.round(age / 60000) });
-
-      // Stop container if running
-      if (session.containerId) {
-        const sandboxOrchestrator = require('./sandboxOrchestrator');
-        sandboxOrchestrator.stopContainer(session.containerId, session).catch(err => {
-          logger.warn('Failed to stop expired container', { sessionId: id, error: err.message });
-        });
-      }
-
-      if (session.clonePath) {
-        const repoFetcher = require('./repoFetcher');
-        repoFetcher.cleanup(session.clonePath);
-      }
-
-      remove(id);
+  for (const session of [...sessions.values()]) {
+    if (session.stopping) continue;
+    // Using the previewed app counts as activity, not only using our pages.
+    if (session.status === 'ready' && await orchestrator.hasNewTraffic(session.runtime)) touch(session);
+    if (now - Date.parse(session.lastActivityAt) > timeoutMs) {
+      await stop(session, `Stopped after ${config.sessionTimeoutMinutes} minutes without activity`);
     }
   }
 }
 
-/**
- * Evict the oldest idle session to make room for a new one.
- */
-function evictOldest() {
-  let oldest = null;
-  let oldestTime = Infinity;
-
-  for (const [id, session] of sessions) {
-    const lastActivity = new Date(session.lastActivityAt).getTime();
-    if (lastActivity < oldestTime && session.status !== 'building' && session.status !== 'cloning') {
-      oldest = id;
-      oldestTime = lastActivity;
-    }
-  }
-
-  if (oldest) {
-    const session = sessions.get(oldest);
-    if (session && session.containerId) {
-      const sandboxOrchestrator = require('./sandboxOrchestrator');
-      sandboxOrchestrator.stopContainer(session.containerId, session).catch(() => {});
-    }
-    if (session && session.clonePath) {
-      const repoFetcher = require('./repoFetcher');
-      repoFetcher.cleanup(session.clonePath);
-    }
-    remove(oldest);
-    logger.info('Evicted oldest session', { sessionId: oldest });
-    return true;
-  }
-
-  return false;
+async function stopAll() {
+  await Promise.allSettled([...sessions.values()].map(session => stop(session, 'Server is shutting down')));
 }
 
 module.exports = {
-  create,
-  get,
-  listAll,
-  updateStatus,
-  remove,
-  setPipelineResume,
-  getPipelineResume,
-  cleanupExpired,
+  FINISHED, create, get, listAll, toPublic, touch, redact, addSecrets,
+  emit, update, ask, answer, stop, stopAll, cleanupExpired,
 };

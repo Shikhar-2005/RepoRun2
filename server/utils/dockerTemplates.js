@@ -1,456 +1,266 @@
-/**
- * Docker Templates — base Dockerfile templates for each supported stack.
- * Each template is a function that takes detection results and returns
- * a Dockerfile string.
- */
+/** Dockerfile templates and the databases that can be started automatically. */
 
-const templates = {
-  // ── Node.js ──
-  node: (detection) => {
-    const nodeVersion = parseNodeVersion(detection.version) || '20';
-    const pm = detection.packageManager || 'npm';
-
-    const installCmd = {
-      npm: 'npm ci --omit=dev',
-      yarn: 'yarn install --frozen-lockfile --production',
-      pnpm: 'pnpm install --frozen-lockfile --prod',
-      bun: 'bun install --production',
-    }[pm] || 'npm ci --omit=dev';
-
-    const installDevCmd = {
-      npm: 'npm ci',
-      yarn: 'yarn install --frozen-lockfile',
-      pnpm: 'pnpm install --frozen-lockfile',
-      bun: 'bun install',
-    }[pm] || 'npm ci';
-
-    // Use dev install for dev servers that need devDependencies
-    const isDevServer = detection.startCommand && (
-      detection.startCommand.includes('dev') ||
-      detection.startCommand.includes('next dev') ||
-      detection.startCommand.includes('vite')
-    );
-
-    const copyLockfile = {
-      npm: 'COPY package-lock.json* ./',
-      yarn: 'COPY yarn.lock* ./',
-      pnpm: 'COPY pnpm-lock.yaml* ./',
-      bun: 'COPY bun.lockb* bun.lock* ./',
-    }[pm] || '';
-
-    const pnpmSetup = pm === 'pnpm' ? 'RUN corepack enable && corepack prepare pnpm@latest --activate\n' : '';
-    const bunSetup = pm === 'bun' ? `
-# Install Bun
-RUN curl -fsSL https://bun.sh/install | bash
-ENV PATH="/root/.bun/bin:\${PATH}"
-` : '';
-
-    const startCmd = makeNetworkReachableCommand(detection.startCommand || `${pm} start`, detection);
-    const workspaceDir = detection.workspacePackage
-      ? `\n# Run the selected package while retaining the workspace lockfile and dependencies\nWORKDIR /app/${detection.workspacePackage}`
-      : '';
-
-    // When project has static frontend (index.html) alongside an Express backend,
-    // generate a wrapper that injects express.static before the server starts
-    let staticWrapper = '';
-    let finalCmd = startCmd;
-    const entryMatch = startCmd.match(/^node\s+(.+)$/);
-    if (detection.hasStaticFrontend && entryMatch) {
-      const entryFile = entryMatch[1];
-      // Wrapper: patch http.Server.listen to inject express.static as fallback middleware
-      const wrapperCode = [
-        'const p=require("path"),e=require("express"),h=require("http"),ol=h.Server.prototype.listen;',
-        'h.Server.prototype.listen=function(...a){',
-        'const r=this._events&&this._events.request;',
-        'if(r&&r.use)r.use(e.static(p.resolve(__dirname)));',
-        'h.Server.prototype.listen=ol;',
-        'return ol.apply(this,a)};',
-        `require("./${entryFile}")`,
-      ].join('');
-      staticWrapper = `\n# Auto-serve static frontend alongside backend API\nRUN echo '${wrapperCode}' > _reporun_start.js\n`;
-      finalCmd = 'node _reporun_start.js';
-    }
-
-    return `FROM node:${nodeVersion}-slim
-
-WORKDIR /app
-
-${bunSetup}${pnpmSetup}# Copy package manifests for better layer caching
-COPY package.json ./
-${copyLockfile}
-
-# Install dependencies
-RUN ${isDevServer ? installDevCmd : installCmd}
-
-# Copy source code
-COPY . .
-${workspaceDir}
-${staticWrapper}
-# Expose common ports
-EXPOSE 3000 5173 8080 4200
-
-# Start the app
-CMD ${shellCommand(finalCmd)}
-`;
-  },
-
-  // ── Python ──
-  python: (detection) => {
-    const pyVersion = detection.version || '3.12';
-    const pm = detection.packageManager || 'pip';
-    const startCmd = detection.startCommand || 'python main.py';
-
-    let installBlock = '';
-    if (pm === 'poetry') {
-      installBlock = `# Install Poetry
-RUN pip install poetry
-COPY pyproject.toml poetry.lock* ./
-RUN poetry config virtualenvs.create false && poetry install --no-dev --no-interaction`;
-    } else if (pm === 'pipenv') {
-      installBlock = `# Install Pipenv
-RUN pip install pipenv
-COPY Pipfile Pipfile.lock* ./
-RUN pipenv install --system --deploy`;
-    } else {
-      installBlock = `# Install dependencies
-COPY requirements.txt* ./
-RUN pip install --no-cache-dir -r requirements.txt 2>/dev/null || true
-
-# Also try pyproject.toml
-COPY pyproject.toml* ./
-RUN pip install --no-cache-dir . 2>/dev/null || true`;
-    }
-
-    return `FROM python:${pyVersion}-slim
-
-WORKDIR /app
-
-# Install system dependencies commonly needed
-RUN apt-get update && apt-get install -y --no-install-recommends \\
-    gcc libpq-dev && \\
-    rm -rf /var/lib/apt/lists/*
-
-${installBlock}
-
-# Copy source code
-COPY . .
-
-# Expose common ports
-EXPOSE 8000 5000 8501
-
-# Start the app
-CMD ${shellCommand(startCmd)}
-`;
-  },
-
-  // ── Go ──
-  go: (detection) => {
-    const goVersion = detection.version || '1.22';
-    const startCmd = detection.startCommand || 'go run .';
-    const isRun = startCmd.startsWith('go run');
-
-    if (isRun) {
-      // Development mode — run directly
-      return `FROM golang:${goVersion}
-
-WORKDIR /app
-
-# Copy go module files for caching
-COPY go.mod go.sum* ./
-RUN go mod download
-
-# Copy source code
-COPY . .
-
-EXPOSE 8080 3000
-
-CMD ${shellCommand(startCmd)}
-`;
-    }
-
-    // Production build
-    return `FROM golang:${goVersion} AS builder
-
-WORKDIR /app
-
-COPY go.mod go.sum* ./
-RUN go mod download
-
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o /app/server .
-
-FROM alpine:latest
-RUN apk --no-cache add ca-certificates
-WORKDIR /app
-COPY --from=builder /app/server .
-
-EXPOSE 8080 3000
-
-CMD ["./server"]
-`;
-  },
-
-  // ── Rust ──
-  rust: (_detection) => {
-    return `FROM rust:1.79-slim
-
-WORKDIR /app
-
-# Copy manifests
-COPY Cargo.toml Cargo.lock* ./
-
-# Create a dummy main.rs for dependency caching
-RUN mkdir src && echo "fn main() {}" > src/main.rs
-RUN cargo build --release 2>/dev/null || true
-RUN rm -rf src
-
-# Copy real source
-COPY . .
-RUN cargo build --release
-
-EXPOSE 8080 3000
-
-CMD ["cargo", "run", "--release"]
-`;
-  },
-
-  // ── Java (Maven) ──
-  java_maven: (_detection) => {
-    return `FROM maven:3.9-eclipse-temurin-21
-
-WORKDIR /app
-
-COPY pom.xml ./
-RUN mvn dependency:resolve
-
-COPY . .
-
-EXPOSE 8080
-
-CMD ["mvn", "spring-boot:run"]
-`;
-  },
-
-  // ── Java (Gradle) ──
-  java_gradle: (_detection) => {
-    return `FROM gradle:8-jdk21
-
-WORKDIR /app
-
-COPY build.gradle* settings.gradle* gradlew* ./
-COPY gradle/ gradle/ 2>/dev/null || true
-RUN gradle dependencies --no-daemon 2>/dev/null || true
-
-COPY . .
-RUN chmod +x gradlew 2>/dev/null || true
-
-EXPOSE 8080
-
-CMD ["./gradlew", "bootRun"]
-`;
-  },
-
-  // ── Ruby ──
-  ruby: (_detection) => {
-    return `FROM ruby:3.3-slim
-
-WORKDIR /app
-
-RUN apt-get update && apt-get install -y --no-install-recommends \\
-    build-essential libpq-dev nodejs && \\
-    rm -rf /var/lib/apt/lists/*
-
-COPY Gemfile Gemfile.lock* ./
-RUN bundle install
-
-COPY . .
-
-EXPOSE 3000
-
-CMD ["bundle", "exec", "rails", "server", "-b", "0.0.0.0"]
-`;
-  },
-
-  // ── PHP ──
-  php: (_detection) => {
-    return `FROM php:8.3-cli
-
-WORKDIR /app
-
-RUN apt-get update && apt-get install -y --no-install-recommends \\
-    git unzip && \\
-    rm -rf /var/lib/apt/lists/*
-
-COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
-
-COPY composer.json composer.lock* ./
-RUN composer install --no-dev --no-scripts
-
-COPY . .
-
-EXPOSE 8000
-
-CMD ["php", "-S", "0.0.0.0:8000", "-t", "public"]
-`;
-  },
-
-  // ── Static HTML / Web App (Nginx) ──
-  html: (_detection) => {
-    return `FROM nginx:alpine
-WORKDIR /usr/share/nginx/html
-RUN rm -rf /usr/share/nginx/html/*
-COPY . /usr/share/nginx/html
-RUN if [ ! -f index.html ] && [ -f public/index.html ]; then cp -r public/* .; fi; \\
-    if [ ! -f index.html ] && [ -f dist/index.html ]; then cp -r dist/* .; fi; \\
-    if [ ! -f index.html ] && [ -f src/index.html ]; then cp -r src/* .; fi; \\
-    if [ ! -f index.html ]; then FIRST_HTML=$(ls *.html *.htm 2>/dev/null | head -n 1); if [ -n "$FIRST_HTML" ]; then cp "$FIRST_HTML" index.html; fi; fi
-EXPOSE 80
-CMD ["nginx", "-g", "daemon off;"]
-`;
-  },
-};
-
-/**
- * Parse a node version string (e.g. ">=18", "18.x", "^20.0.0") into a major version number.
- */
-function parseNodeVersion(versionStr) {
-  if (!versionStr) return null;
-  const match = versionStr.match(/(\d+)/);
-  return match ? match[1] : null;
-}
-
-/**
- * Docker's exec-form CMD does not interpret shell quoting, pipes, or &&.
- * Generated commands come from repository manifests, so run them through the
- * POSIX shell available in the Linux images we generate.
- */
 function shellCommand(command) {
   return JSON.stringify(['/bin/sh', '-c', command]);
 }
 
-/**
- * Dev servers often bind to loopback by default, making a published Docker
- * port unreachable. Append the framework's host flag when it is safe to do so.
- */
-function makeNetworkReachableCommand(command, detection) {
-  if (!/\b(?:run\s+)?dev\b/.test(command) || /(?:--host|--hostname|-H)\s/.test(command)) {
-    return command;
-  }
-
-  const pm = detection.packageManager || 'npm';
-  if (detection.framework === 'nextjs') {
-    return pm === 'npm' ? `${command} -- -H 0.0.0.0` : `${command} -H 0.0.0.0`;
-  }
-
-  if (['vite', 'nuxt', 'svelte', 'sveltekit', 'vue', 'react'].includes(detection.framework)) {
-    return pm === 'npm' || pm === 'pnpm'
-      ? `${command} -- --host 0.0.0.0`
-      : `${command} --host 0.0.0.0`;
-  }
-
-  return command;
+/** Pick a Node major version that satisfies "engines" or .nvmrc. */
+function parseNodeVersion(text) {
+  const fallback = '22';
+  if (!text) return fallback;
+  const majors = [...String(text).matchAll(/(\d+)(?:\.[\dx*]+)*/g)].map(match => parseInt(match[1], 10)).filter(n => n >= 8 && n <= 30);
+  if (!majors.length) return fallback;
+  const highest = Math.max(...majors);
+  // ">=18" allows newer versions; "18", "^18" and "18.x" do not.
+  if (/>/.test(text) && !/</.test(text)) return String(Math.max(highest, 22));
+  if (/</.test(text) && !/<=/.test(text)) return String(Math.max(Math.min(highest - 1, 22), Math.min(...majors)));
+  return String(highest);
 }
 
-/**
- * Docker Compose template for ephemeral service containers.
- */
-function serviceCompose(services, appConfig = {}) {
-  const serviceBlocks = {};
-
-  if (services.includes('postgres')) {
-    serviceBlocks.postgres = {
-      image: 'postgres:16-alpine',
-      environment: {
-        POSTGRES_USER: 'reporun',
-        POSTGRES_PASSWORD: 'reporun',
-        POSTGRES_DB: 'app',
-      },
-      ports: ['5432:5432'],
-      tmpfs: ['/var/lib/postgresql/data'], // Ephemeral — no persistent storage
-    };
-  }
-
-  if (services.includes('redis')) {
-    serviceBlocks.redis = {
-      image: 'redis:7-alpine',
-      ports: ['6379:6379'],
-    };
-  }
-
-  if (services.includes('mongodb')) {
-    serviceBlocks.mongodb = {
-      image: 'mongo:7',
-      ports: ['27017:27017'],
-      tmpfs: ['/data/db'],
-    };
-  }
-
-  if (services.includes('mysql')) {
-    serviceBlocks.mysql = {
-      image: 'mysql:8',
-      environment: {
-        MYSQL_ROOT_PASSWORD: 'reporun',
-        MYSQL_DATABASE: 'app',
-        MYSQL_USER: 'reporun',
-        MYSQL_PASSWORD: 'reporun',
-      },
-      ports: ['3306:3306'],
-      tmpfs: ['/var/lib/mysql'],
-    };
-  }
-
-  if (services.includes('rabbitmq')) {
-    serviceBlocks.rabbitmq = {
-      image: 'rabbitmq:3-management-alpine',
-      ports: ['5672:5672', '15672:15672'],
-    };
-  }
-
-  return serviceBlocks;
+function parsePythonVersion(text) {
+  const fallback = '3.12';
+  const match = String(text || '').match(/3\.(\d+)/);
+  if (!match) return fallback;
+  if (/>/.test(text) && !/</.test(text)) return `3.${Math.max(parseInt(match[1], 10), 12)}`;
+  return `3.${match[1]}`;
 }
 
-/**
- * Generate environment variables for auto-provisioned services.
- */
+/** Express apps with an index.html beside them often forget to serve it. */
+function staticFrontendWrapper(entryFile) {
+  return `const http = require("http");
+const listen = http.Server.prototype.listen;
+http.Server.prototype.listen = function (...args) {
+  const app = this.listeners("request").find(handler => typeof handler.use === "function");
+  if (app) app.use(require("express").static(__dirname));
+  http.Server.prototype.listen = listen;
+  return listen.apply(this, args);
+};
+import("./${entryFile}");`;
+}
+
+const templates = {
+  node(detection) {
+    const pm = detection.packageManager || 'npm';
+    const setup = {
+      npm: '',
+      yarn: 'RUN npm install -g --force corepack && corepack enable\n',
+      pnpm: 'RUN npm install -g --force corepack && corepack enable\n',
+      bun: 'RUN npm install -g bun\n',
+    }[pm];
+    // pnpm needs a version that understands the project's lockfile.
+    const pnpm = 'RUN if ! grep -q \'"packageManager"\' package.json; then '
+      + 'case "$(head -n 1 pnpm-lock.yaml 2>/dev/null)" in *5.*) v=7;; *6.*) v=8;; *) v=9;; esac; '
+      + 'corepack prepare pnpm@$v --activate; fi\n';
+    const install = {
+      npm: 'if [ -f package-lock.json ]; then npm ci --no-audit --no-fund || npm install --no-audit --no-fund; else npm install --no-audit --no-fund; fi',
+      yarn: 'yarn install',
+      pnpm: 'pnpm install --no-frozen-lockfile',
+      bun: 'bun install',
+    }[pm];
+
+    let command = detection.startCommand || `${pm} start`;
+    let wrapper = '';
+    const entry = command.match(/^node\s+([\w./-]+)$/);
+    if (detection.hasStaticFrontend && entry) {
+      wrapper = `\n# Serve index.html alongside the API\nCOPY <<'WRAPPER' ./_reporun_start.cjs\n${staticFrontendWrapper(entry[1])}\nWRAPPER\n`;
+      command = 'node _reporun_start.cjs';
+    }
+
+    return `FROM node:${parseNodeVersion(detection.version)}
+
+WORKDIR /app
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 NG_CLI_ANALYTICS=false NEXT_TELEMETRY_DISABLED=1
+${setup}COPY . .
+${pm === 'pnpm' ? pnpm : ''}RUN ${install}
+${detection.workspacePackage ? `\n# Run the selected package, keeping the shared workspace files\nWORKDIR /app/${detection.workspacePackage}\n` : ''}${detection.usesPrisma ? 'RUN npx prisma generate\n' : ''}${detection.buildCommand ? `RUN ${detection.buildCommand}\n` : ''}${wrapper}
+EXPOSE ${detection.port || 3000}
+CMD ${shellCommand(command)}
+`;
+  },
+
+  python(detection) {
+    const extra = (detection.extraPackages || []).length ? `RUN pip install --no-cache-dir ${detection.extraPackages.join(' ')}\n` : '';
+    const install = {
+      uv: 'RUN pip install --no-cache-dir uv && uv sync\nENV PATH="/app/.venv/bin:$PATH"',
+      poetry: 'RUN pip install --no-cache-dir poetry && poetry config virtualenvs.create false\n'
+        + 'RUN poetry install --no-interaction --no-root || (poetry lock --no-interaction && poetry install --no-interaction --no-root)',
+      pipenv: 'RUN pip install --no-cache-dir pipenv\nRUN if [ -f Pipfile.lock ]; then pipenv install --system --deploy; else pipenv install --system --skip-lock; fi',
+      pip: 'RUN if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; '
+        + 'elif [ -f pyproject.toml ] || [ -f setup.py ]; then pip install --no-cache-dir .; fi',
+    }[detection.packageManager || 'pip'];
+
+    return `FROM python:${parsePythonVersion(detection.version)}
+
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 GRADIO_SERVER_NAME=0.0.0.0
+COPY . .
+${install}
+${extra}
+EXPOSE ${detection.port || 8000}
+CMD ${shellCommand(detection.startCommand || 'python main.py')}
+`;
+  },
+
+  go(detection) {
+    const command = detection.startCommand || 'go run .';
+    const target = command.match(/^go run (\.[\w./-]*)$/);
+    return `FROM golang:${detection.version && parseFloat(detection.version.split('.')[1]) >= 21 ? detection.version : '1.23'}
+
+WORKDIR /app
+ENV GOTOOLCHAIN=auto GOFLAGS=-buildvcs=false
+COPY . .
+RUN go mod download
+${target ? `RUN go build -o /usr/local/bin/reporun-app ${target[1]}\n` : ''}
+EXPOSE ${detection.port || 8080}
+CMD ${shellCommand(target ? 'reporun-app' : command)}
+`;
+  },
+
+  rust(detection) {
+    return `FROM rust:1
+
+WORKDIR /app
+COPY . .
+RUN cargo build --release
+
+EXPOSE ${detection.port || 8080}
+CMD ${shellCommand(detection.startCommand || 'cargo run --release')}
+`;
+  },
+
+  java(detection) {
+    const wanted = parseInt(String(detection.version || '').replace(/^1\./, ''), 10) || 21;
+    const jdk = wanted <= 17 ? 17 : wanted <= 21 ? 21 : 25;
+    const maven = detection.packageManager !== 'gradle';
+    const tool = maven
+      ? (detection.hasWrapper ? 'chmod +x mvnw && ./mvnw' : 'mvn')
+      : (detection.hasWrapper ? 'chmod +x gradlew && ./gradlew' : 'gradle');
+    return `FROM ${maven ? `maven:3-eclipse-temurin-${jdk}` : `gradle:8-jdk${Math.min(jdk, 21)}`}
+
+WORKDIR /app
+COPY . .
+RUN ${tool} ${maven ? '-B -DskipTests package' : 'assemble --no-daemon'}
+
+EXPOSE ${detection.port || 8080}
+CMD ${shellCommand(detection.startCommand || (maven ? 'mvn exec:java' : 'gradle run --no-daemon'))}
+`;
+  },
+
+  ruby(detection) {
+    return `FROM ruby:${detection.version || '3.3'}
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs libpq-dev && rm -rf /var/lib/apt/lists/*
+COPY . .
+RUN bundle install
+
+EXPOSE ${detection.port || 3000}
+CMD ${shellCommand(detection.startCommand || 'bundle exec rails server -b 0.0.0.0 -p 3000')}
+`;
+  },
+
+  php(detection) {
+    const laravel = detection.framework === 'laravel'
+      ? 'RUN if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi; mkdir -p database && touch database/database.sqlite && php artisan key:generate --force\n'
+      : '';
+    const composer = detection.packageManager === 'composer'
+      ? 'COPY --from=composer:2 /usr/bin/composer /usr/bin/composer\nRUN COMPOSER_ALLOW_SUPERUSER=1 composer install --no-interaction --ignore-platform-reqs\n'
+      : '';
+    return `FROM php:8.3-cli
+
+RUN apt-get update && apt-get install -y --no-install-recommends git unzip libpq-dev && rm -rf /var/lib/apt/lists/* && docker-php-ext-install pdo_mysql mysqli pdo_pgsql
+WORKDIR /app
+COPY . .
+${composer}${laravel}
+EXPOSE ${detection.port || 8000}
+CMD ${shellCommand(detection.startCommand || 'php -S 0.0.0.0:8000')}
+`;
+  },
+
+  html(detection) {
+    const folder = detection.staticDir && detection.staticDir !== '.' ? `${detection.staticDir}/` : '.';
+    const page = detection.staticPage || 'index.html';
+    const home = /^index\.html$/i.test(page) ? '' : `RUN cp ${shellQuote(page)} index.html\n`;
+    return `FROM nginx:alpine
+
+WORKDIR /usr/share/nginx/html
+RUN rm -rf ./*
+COPY ${folder} .
+${home}RUN chmod -R a+rX .
+
+EXPOSE 80
+`;
+  },
+};
+
+function shellQuote(value) {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** For a start command whose language has no template. */
+function fallbackTemplate(detection) {
+  return `FROM buildpack-deps:bookworm
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip nodejs npm && rm -rf /var/lib/apt/lists/*
+COPY . .
+
+EXPOSE ${detection.port || 3000}
+CMD ${shellCommand(detection.startCommand)}
+`;
+}
+
+// ── Databases ────────────────────────────────────────────────────────────
+
+const SERVICES = {
+  postgres: {
+    image: 'postgres:16-alpine',
+    environment: { POSTGRES_USER: 'reporun', POSTGRES_PASSWORD: 'reporun', POSTGRES_DB: 'app' },
+    check: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'reporun', '-d', 'app'],
+    provides: {
+      DATABASE_URL: 'postgresql://reporun:reporun@postgres:5432/app',
+      DB_URL: 'postgresql://reporun:reporun@postgres:5432/app',
+      POSTGRES_URL: 'postgresql://reporun:reporun@postgres:5432/app',
+      POSTGRES_HOST: 'postgres', POSTGRES_PORT: '5432', POSTGRES_USER: 'reporun', POSTGRES_PASSWORD: 'reporun', POSTGRES_DB: 'app',
+      PGHOST: 'postgres', PGPORT: '5432', PGUSER: 'reporun', PGPASSWORD: 'reporun', PGDATABASE: 'app',
+    },
+  },
+  mysql: {
+    image: 'mysql:8',
+    environment: { MYSQL_ROOT_PASSWORD: 'reporun', MYSQL_DATABASE: 'app', MYSQL_USER: 'reporun', MYSQL_PASSWORD: 'reporun' },
+    check: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-ureporun', '-preporun'],
+    provides: {
+      DATABASE_URL: 'mysql://reporun:reporun@mysql:3306/app',
+      DB_URL: 'mysql://reporun:reporun@mysql:3306/app',
+      MYSQL_URL: 'mysql://reporun:reporun@mysql:3306/app',
+      MYSQL_HOST: 'mysql', MYSQL_PORT: '3306', MYSQL_USER: 'reporun', MYSQL_PASSWORD: 'reporun', MYSQL_DATABASE: 'app',
+    },
+  },
+  redis: {
+    image: 'redis:7-alpine',
+    check: ['CMD', 'redis-cli', 'ping'],
+    provides: { REDIS_URL: 'redis://redis:6379', REDIS_HOST: 'redis', REDIS_PORT: '6379' },
+  },
+  mongodb: {
+    image: 'mongo:7',
+    check: ['CMD', 'mongosh', '--quiet', '--eval', 'db.runCommand({ ping: 1 })'],
+    provides: {
+      MONGODB_URI: 'mongodb://mongodb:27017/app', MONGODB_URL: 'mongodb://mongodb:27017/app',
+      MONGO_URI: 'mongodb://mongodb:27017/app', MONGO_URL: 'mongodb://mongodb:27017/app',
+    },
+  },
+  rabbitmq: {
+    image: 'rabbitmq:3-alpine',
+    check: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping'],
+    provides: { RABBITMQ_URL: 'amqp://guest:guest@rabbitmq:5672', AMQP_URL: 'amqp://guest:guest@rabbitmq:5672' },
+  },
+};
+
+/** Connection settings for the chosen databases; earlier ones take priority. */
 function serviceEnvVars(services) {
   const env = {};
-
-  if (services.includes('postgres')) {
-    env.DATABASE_URL = 'postgresql://reporun:reporun@postgres:5432/app';
-    env.POSTGRES_HOST = 'postgres';
-    env.POSTGRES_PORT = '5432';
-    env.POSTGRES_USER = 'reporun';
-    env.POSTGRES_PASSWORD = 'reporun';
-    env.POSTGRES_DB = 'app';
-    env.PGHOST = 'postgres';
-    env.PGPORT = '5432';
-    env.PGUSER = 'reporun';
-    env.PGPASSWORD = 'reporun';
-    env.PGDATABASE = 'app';
-  }
-
-  if (services.includes('redis')) {
-    env.REDIS_URL = 'redis://redis:6379';
-    env.REDIS_HOST = 'redis';
-    env.REDIS_PORT = '6379';
-  }
-
-  if (services.includes('mongodb')) {
-    env.MONGODB_URI = 'mongodb://mongodb:27017/app';
-    env.MONGO_URI = 'mongodb://mongodb:27017/app';
-    env.MONGO_URL = 'mongodb://mongodb:27017/app';
-  }
-
-  if (services.includes('mysql')) {
-    env.MYSQL_HOST = 'mysql';
-    env.MYSQL_PORT = '3306';
-    env.MYSQL_USER = 'reporun';
-    env.MYSQL_PASSWORD = 'reporun';
-    env.MYSQL_DATABASE = 'app';
-    env.DATABASE_URL = 'mysql://reporun:reporun@mysql:3306/app';
-  }
-
+  for (const name of [...services].reverse()) Object.assign(env, SERVICES[name] && SERVICES[name].provides);
   return env;
 }
 
-module.exports = { templates, serviceCompose, serviceEnvVars, parseNodeVersion, shellCommand };
+module.exports = { templates, fallbackTemplate, SERVICES, serviceEnvVars, parseNodeVersion, parsePythonVersion, shellCommand };

@@ -1,16 +1,12 @@
 /**
- * Secret Scanner — detects required environment variables / API keys
- * by scanning for .env.example, .env.sample, config schemas, and
- * code-level env reads (process.env.X, os.environ["X"]).
+ * Secret Scanner: finds the environment variables a repository needs, from
+ * .env.example files and from the places its code reads them.
  */
 
-const fs = require('fs');
-const path = require('path');
-const logger = require('./logger');
+const { read, sourceFiles } = require('./files');
+const { SERVICES, serviceEnvVars } = require('./dockerTemplates');
 
-/**
- * Well-known services and their API key signup URLs.
- */
+/** Where to get a key for well-known services. */
 const SERVICE_LINKS = {
   STRIPE_API_KEY:       { service: 'Stripe',       url: 'https://dashboard.stripe.com/apikeys' },
   STRIPE_SECRET_KEY:    { service: 'Stripe',       url: 'https://dashboard.stripe.com/apikeys' },
@@ -38,241 +34,132 @@ const SERVICE_LINKS = {
   REDIS_URL:            { service: 'Redis',         url: 'https://redis.io/try-free/' },
 };
 
-/**
- * Env var names that are auto-provisioned (DB connection strings, etc.)
- * and should NOT be prompted to the user.
- */
-const AUTO_PROVISIONED = new Set([
-  'DATABASE_URL', 'DB_URL', 'POSTGRES_URL', 'POSTGRES_HOST', 'POSTGRES_PORT',
-  'POSTGRES_USER', 'POSTGRES_PASSWORD', 'POSTGRES_DB', 'PGHOST', 'PGPORT', 'PGUSER', 'PGPASSWORD', 'PGDATABASE',
-  'REDIS_URL', 'REDIS_HOST', 'REDIS_PORT',
-  'MONGODB_URI', 'MONGO_URI', 'MONGO_URL',
-  'MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_DATABASE',
-]);
-
-/**
- * Env vars that have common safe defaults and don't need prompting.
- */
+/** Safe values for development, passed to the container automatically. */
 const SAFE_DEFAULTS = {
   NODE_ENV: 'development',
-  PORT: '3000',
-  HOST: '0.0.0.0',
-  DEBUG: '*',
-  LOG_LEVEL: 'debug',
-  SECRET: 'dev-secret-change-in-production',
-  JWT_SECRET: 'dev-jwt-secret-change-in-production',
-  SESSION_SECRET: 'dev-session-secret-change-in-production',
+  LOG_LEVEL: 'info',
+  SECRET: 'dev-secret-for-local-use-only-000000',
+  SECRET_KEY: 'dev-secret-for-local-use-only-000000',
+  JWT_SECRET: 'dev-secret-for-local-use-only-000000',
+  SESSION_SECRET: 'dev-secret-for-local-use-only-000000',
+  AUTH_SECRET: 'dev-secret-for-local-use-only-000000',
+  NEXTAUTH_SECRET: 'dev-secret-for-local-use-only-000000',
   APP_ENV: 'development',
   FLASK_ENV: 'development',
   FLASK_DEBUG: '1',
   DJANGO_DEBUG: 'True',
-  DJANGO_SETTINGS_MODULE: '',
 };
 
+/** Set by RepoRun2 or by the system, so never worth asking about. */
+const IGNORED = /^(?:PORT|HOST|HOSTNAME|PATH|HOME|USER|PWD|SHELL|TERM|TZ|LANG|TMPDIR|TEMP|TMP|CI|DEBUG|FORCE_COLOR|NO_COLOR|EDITOR|APPDATA|USERPROFILE|NODE_OPTIONS|NODE_PATH|PYTHONPATH|GOPATH|npm_\w+|GITHUB_(?:ACTIONS|SHA|REF|WORKSPACE|EVENT_NAME)|VERCEL\w*|NETLIFY\w*|RENDER\w*|HEROKU\w*)$/;
+
+const VALID_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_FILES = ['.env.example', '.env.sample', '.env.template', '.env.local.example', '.env.dist', 'env.example', 'example.env'];
+
+const SERVICE_BY_NAME = [
+  [/^(?:POSTGRES|PG(?:HOST|PORT|USER|PASSWORD|DATABASE)$)/, 'postgres'],
+  [/^MYSQL_/, 'mysql'],
+  [/^REDIS_(?:URL|HOST|PORT)$/, 'redis'],
+  [/^MONGO/, 'mongodb'],
+  [/^(?:RABBITMQ|AMQP)_URL$/, 'rabbitmq'],
+];
+
 /**
- * Scan a cloned repo for required environment variables.
- *
- * @param {string} repoPath - Path to cloned repo
- * @param {Object} detection - Detection engine result (for context)
- * @returns {Array<{ name: string, required: boolean, source: string, description: string|null, service: Object|null, autoProvision: boolean, defaultValue: string|null }>}
+ * @returns {{ variables: Array, services: string[] }} variables to show or
+ *   fill in, and any databases they imply.
  */
-async function scan(repoPath, detection = {}) {
-  const envVars = new Map();
+function scan(dir, detection = {}, rootDir = dir) {
+  const found = new Map();
+  for (const place of new Set([rootDir, dir])) {
+    for (const file of ENV_FILES) parseEnvFile(read(place, file), file, found);
+  }
+  scanSource(dir, detection.language, found);
 
-  // 1. Scan .env.example / .env.sample
-  const envFiles = ['.env.example', '.env.sample', '.env.template', '.env.local.example'];
-  for (const file of envFiles) {
-    const filePath = path.join(repoPath, file);
-    if (fs.existsSync(filePath)) {
-      parseEnvFile(filePath, file, envVars);
+  const services = new Set(detection.services || []);
+  for (const [name, info] of found) {
+    const rule = SERVICE_BY_NAME.find(([pattern]) => pattern.test(name));
+    if (rule && info.source !== 'source code') services.add(rule[1]);
+    if (/^(?:DATABASE|DB)_URL$/.test(name) && info.value) {
+      if (/^postgres/.test(info.value)) services.add('postgres');
+      else if (/^(?:mysql|mariadb)/.test(info.value)) services.add('mysql');
+      else if (/^mongodb/.test(info.value)) services.add('mongodb');
     }
   }
 
-  // 2. Scan source code for env reads
-  if (detection.language === 'node') {
-    scanNodeEnvReads(repoPath, envVars);
-  } else if (detection.language === 'python') {
-    scanPythonEnvReads(repoPath, envVars);
-  } else if (detection.language === 'go') {
-    scanGoEnvReads(repoPath, envVars);
-  }
+  const serviceList = [...services].filter(name => SERVICES[name]);
+  const provided = serviceEnvVars(serviceList);
 
-  // 3. Process and classify each var
-  const results = [];
-  for (const [name, info] of envVars) {
-    const upperName = name.toUpperCase();
-
-    // Skip auto-provisioned DB vars
-    if (AUTO_PROVISIONED.has(upperName)) {
-      results.push({
-        name,
-        required: true,
-        source: info.source,
-        description: info.description,
-        service: SERVICE_LINKS[upperName] || null,
-        autoProvision: true,
-        defaultValue: null,
-      });
-      continue;
-    }
-
-    // Apply safe defaults
-    if (SAFE_DEFAULTS[upperName] !== undefined) {
-      results.push({
-        name,
-        required: false,
-        source: info.source,
-        description: info.description,
-        service: null,
-        autoProvision: false,
-        defaultValue: SAFE_DEFAULTS[upperName] || info.value || null,
-      });
-      continue;
-    }
-
-    // Everything else — needs user input
-    results.push({
+  const variables = [];
+  for (const [name, info] of found) {
+    if (IGNORED.test(name)) continue;
+    const upper = name.toUpperCase();
+    const autoProvision = provided[upper] !== undefined;
+    const example = info.value && !isPlaceholder(info.value) ? info.value : null;
+    const defaultValue = autoProvision ? null : (example || SAFE_DEFAULTS[upper] || null);
+    variables.push({
       name,
-      required: !info.hasDefault,
+      required: Boolean(info.required && !autoProvision && !defaultValue),
       source: info.source,
       description: info.description,
-      service: SERVICE_LINKS[upperName] || null,
-      autoProvision: false,
-      defaultValue: info.value || null,
+      service: autoProvision ? null : SERVICE_LINKS[upper] || null,
+      autoProvision,
+      defaultValue,
     });
   }
-
-  logger.info('Secret scan complete', {
-    total: results.length,
-    needInput: results.filter(r => r.required && !r.autoProvision && !r.defaultValue).length,
-  });
-
-  return results;
+  variables.sort((a, b) => Number(b.required) - Number(a.required));
+  return { variables, services: serviceList };
 }
 
-/**
- * Parse a .env.example file for variable names and descriptions.
- */
-function parseEnvFile(filePath, source, envVars) {
-  try {
-    const content = fs.readFileSync(filePath, 'utf-8');
-    const lines = content.split('\n');
-    let lastComment = null;
+function isPlaceholder(value) {
+  return /your[-_ ]|xxx|<[^>]*>|change[-_ ]?me|replace|placeholder|insert|\.\.\.|^(?:todo|secret|password|key)$/i.test(value);
+}
 
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith('#')) {
-        lastComment = trimmed.replace(/^#\s*/, '');
-        continue;
-      }
-      if (!trimmed || !trimmed.includes('=')) {
-        lastComment = null;
-        continue;
-      }
-
-      const eqIndex = trimmed.indexOf('=');
-      const name = trimmed.substring(0, eqIndex).trim();
-      const value = trimmed.substring(eqIndex + 1).trim().replace(/^["']|["']$/g, '');
-
-      if (name && /^[A-Z_][A-Z0-9_]*$/i.test(name)) {
-        envVars.set(name, {
-          source,
-          description: lastComment,
-          value: value || null,
-          hasDefault: !!value,
-        });
-      }
-      lastComment = null;
+function parseEnvFile(content, source, found) {
+  let comment = null;
+  for (const line of content.split('\n')) {
+    const text = line.trim();
+    if (text.startsWith('#')) {
+      comment = text.replace(/^#+\s*/, '').slice(0, 200) || null;
+      continue;
     }
-  } catch (e) {
-    logger.warn('Failed to parse env file', { path: filePath, error: e.message });
+    const match = text.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    if (match && !found.has(match[1])) {
+      let value = match[2].trim();
+      const quoted = value.match(/^(["'])(.*?)\1/);
+      value = quoted ? quoted[2] : value.replace(/(?:^|\s+)#.*$/, '');
+      found.set(match[1], { source, description: comment, value: value || null, required: true });
+    }
+    comment = null;
   }
 }
 
-/**
- * Scan Node.js source files for process.env.X usage.
- */
-function scanNodeEnvReads(repoPath, envVars) {
-  const pattern = /process\.env\.([A-Z_][A-Z0-9_]*)/g;
-  const pattern2 = /process\.env\[['"]([A-Z_][A-Z0-9_]*)['"]\]/g;
-  scanFilesForPattern(repoPath, ['.js', '.ts', '.jsx', '.tsx', '.mjs'], [pattern, pattern2], 'source code', envVars);
-}
+const NODE_READS = /(?:process\.env|import\.meta\.env)(?:\.([A-Z_][A-Z0-9_]*)|\[['"]([A-Z_][A-Z0-9_]*)['"]\])\s*(\|\||\?\?|\?(?!\.))?/g;
+const PYTHON_REQUIRED = /os\.environ\[['"]([A-Za-z_][A-Za-z0-9_]*)['"]\](?!\s*=[^=])/g;
+const PYTHON_OPTIONAL = /(?:os\.environ\.get|os\.getenv|getenv)\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*(,)?/g;
+const GO_READS = /os\.Getenv\("([A-Za-z_][A-Za-z0-9_]*)"\)/g;
 
-/**
- * Scan Python source files for os.environ["X"] / os.getenv("X") usage.
- */
-function scanPythonEnvReads(repoPath, envVars) {
-  const pattern1 = /os\.environ\[['"]([A-Z_][A-Z0-9_]*)['"]\]/g;
-  const pattern2 = /os\.environ\.get\(['"]([A-Z_][A-Z0-9_]*)['"]/g;
-  const pattern3 = /os\.getenv\(['"]([A-Z_][A-Z0-9_]*)['"]/g;
-  scanFilesForPattern(repoPath, ['.py'], [pattern1, pattern2, pattern3], 'source code', envVars);
-}
+function scanSource(dir, language, found) {
+  const add = (name, required) => {
+    if (!found.has(name)) found.set(name, { source: 'source code', description: null, value: null, required });
+  };
+  // Code may handle a missing value itself, so only insist on well-known keys.
+  const known = name => Boolean(SERVICE_LINKS[name]);
 
-/**
- * Scan Go source files for os.Getenv("X") usage.
- */
-function scanGoEnvReads(repoPath, envVars) {
-  const pattern = /os\.Getenv\(['"]([A-Z_][A-Z0-9_]*)['"]\)/g;
-  scanFilesForPattern(repoPath, ['.go'], [pattern], 'source code', envVars);
-}
-
-/**
- * Generic file scanner that applies regex patterns to find env var references.
- */
-function scanFilesForPattern(repoPath, extensions, patterns, source, envVars) {
-  const filesToScan = collectFiles(repoPath, extensions, 3); // max depth 3
-
-  for (const filePath of filesToScan) {
-    try {
-      const content = fs.readFileSync(filePath, 'utf-8');
-      for (const pattern of patterns) {
-        // Reset regex lastIndex
-        pattern.lastIndex = 0;
-        let match;
-        while ((match = pattern.exec(content)) !== null) {
-          const name = match[1];
-          if (!envVars.has(name)) {
-            envVars.set(name, {
-              source,
-              description: null,
-              value: null,
-              hasDefault: false,
-            });
-          }
-        }
-      }
-    } catch {
-      // skip unreadable files
+  if (language === 'node') {
+    for (const file of sourceFiles(dir, ['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs', '.vue', '.svelte'])) {
+      for (const [, dotted, quoted, fallback] of read(dir, file).matchAll(NODE_READS)) add(dotted || quoted, known(dotted || quoted) && !fallback);
+    }
+  } else if (language === 'python') {
+    for (const file of sourceFiles(dir, ['.py'])) {
+      const text = read(dir, file);
+      for (const [, name] of text.matchAll(PYTHON_REQUIRED)) add(name, true);
+      for (const [, name, fallback] of text.matchAll(PYTHON_OPTIONAL)) add(name, known(name) && !fallback);
+    }
+  } else if (language === 'go') {
+    for (const file of sourceFiles(dir, ['.go'])) {
+      for (const [, name] of read(dir, file).matchAll(GO_READS)) add(name, known(name));
     }
   }
 }
 
-/**
- * Collect files with given extensions up to a max depth.
- */
-function collectFiles(dirPath, extensions, maxDepth, currentDepth = 0) {
-  if (currentDepth > maxDepth) return [];
-  const results = [];
-  try {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(dirPath, entry.name);
-      if (entry.isFile() && extensions.some(ext => entry.name.endsWith(ext))) {
-        results.push(fullPath);
-      } else if (entry.isDirectory()
-        && !entry.name.startsWith('.')
-        && entry.name !== 'node_modules'
-        && entry.name !== '__pycache__'
-        && entry.name !== 'vendor'
-        && entry.name !== 'dist'
-        && entry.name !== 'build') {
-        results.push(...collectFiles(fullPath, extensions, maxDepth, currentDepth + 1));
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return results;
-}
-
-module.exports = { scan, SERVICE_LINKS, AUTO_PROVISIONED, SAFE_DEFAULTS };
+module.exports = { scan, VALID_NAME, IGNORED, SERVICE_LINKS, SAFE_DEFAULTS };

@@ -1,886 +1,621 @@
 /**
- * Detection Engine — the hard part.
+ * Detection Engine: works out how to run a repository by looking at its files.
  *
- * Heuristic, file-based detection of a repo's tech stack.
- * Priority order:
- *   1. devcontainer.json / .devcontainer/
- *   2. Dockerfile / docker-compose.yml
- *   3. package.json (Node.js)
- *   4. requirements.txt / pyproject.toml / Pipfile (Python)
- *   5. go.mod (Go)
- *   6. Cargo.toml (Rust)        — v2
- *   7. pom.xml / build.gradle   — v2
- *   8. Gemfile (Ruby)            — v2
- *   9. composer.json (PHP)       — v2
- *  10. README fallback (NLP-assisted)
- *
- * Each detection returns a structured result with a confidence score.
+ * Confidence decides what happens next:
+ *   high    run it straight away
+ *   medium  a good guess; interfaces may show it for confirmation
+ *   low     use the AI service if configured, otherwise ask the user
  */
 
-const fs = require('fs');
 const path = require('path');
-const logger = require('../utils/logger');
+const { SKIP_DIRS, isDir, exists, read, readJson, list, findName, sourceFiles } = require('../utils/files');
 
-/**
- * @typedef {Object} DetectionResult
- * @property {string}   language        - Primary language (node, python, go, docker, devcontainer, unknown)
- * @property {string|null} framework    - Detected framework (nextjs, express, flask, django, fastapi, gin, etc.)
- * @property {string|null} version      - Language/runtime version
- * @property {string|null} packageManager - npm, yarn, pnpm, pip, poetry, pipenv, go
- * @property {string|null} startCommand - Best-guess start command
- * @property {string[]} services        - Required services (postgres, redis, mongo, etc.)
- * @property {'high'|'medium'|'low'} confidence
- * @property {string[]} detectedFiles   - Files that contributed to detection
- * @property {Object}   raw            - Raw parsed data for debugging
- * @property {boolean}  hasDockerfile   - Whether a Dockerfile already exists
- * @property {boolean}  hasDevcontainer - Whether devcontainer config exists
- * @property {boolean}  hasDockerCompose- Whether docker-compose exists
- * @property {string|null} monorepoType - nx, lerna, turbo, pnpm-workspace, cargo-workspace, or null
- * @property {string[]|null} monorepoPackages - List of packages if monorepo
- * @property {boolean}  requiresGpu     - Whether GPU/CUDA support appears required
- */
+const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml'];
+const PYTHON_MANIFESTS = ['requirements.txt', 'pyproject.toml', 'Pipfile', 'setup.py'];
+const MANIFESTS = [
+  'package.json', ...PYTHON_MANIFESTS, 'go.mod', 'Cargo.toml', 'pom.xml',
+  'build.gradle', 'build.gradle.kts', 'Gemfile', 'composer.json', 'Dockerfile',
+];
 
-/**
- * Run the full detection pipeline on a cloned repo.
- * @param {string} repoPath - Absolute path to cloned repo
- * @param {{ owner: string, repo: string }} meta - Repo metadata
- * @returns {DetectionResult}
- */
-async function detect(repoPath, meta = {}) {
-  const result = {
+const FRAMEWORK_PORTS = {
+  vite: 5173, svelte: 5173, sveltekit: 5173, vue: 5173, astro: 4321, angular: 4200, gatsby: 8000,
+  django: 8000, fastapi: 8000, flask: 5000, streamlit: 8501, gradio: 7860,
+  laravel: 8000, jekyll: 4000,
+};
+const LANGUAGE_PORTS = { node: 3000, python: 8000, go: 8080, rust: 8080, java: 8080, ruby: 3000, php: 8000, html: 80 };
+
+function emptyResult() {
+  return {
     language: 'unknown',
     framework: null,
     version: null,
     packageManager: null,
     startCommand: null,
+    buildCommand: null,
     services: [],
     confidence: 'low',
     detectedFiles: [],
-    raw: {},
     hasDockerfile: false,
+    dockerfilePath: null,
     hasDevcontainer: false,
     hasDockerCompose: false,
+    composeFile: null,
     monorepoType: null,
     monorepoPackages: null,
+    workspace: false,
+    workspacePackage: null,
     requiresGpu: false,
+    port: 3000,
   };
+}
 
-  const files = listFiles(repoPath);
-  const fileSet = new Set(files.map(f => f.toLowerCase()));
-  const hasFile = (name) => fileSet.has(name.toLowerCase());
+/**
+ * @param {string} dir  Folder to inspect.
+ * @param {{ workspaceRoot?: string }} options  Root of the workspace when
+ *   `dir` is one package inside it (lockfiles usually live at the root).
+ */
+function detect(dir, { workspaceRoot = null } = {}) {
+  const result = emptyResult();
 
-  // ── 1. DevContainer metadata ──
-  // Keep looking for the application itself. A devcontainer describes a
-  // development environment, not necessarily the command that serves the app.
-  if (hasFile('devcontainer.json') || hasFile('.devcontainer/devcontainer.json') || hasFile('.devcontainer.json')) {
-    result.hasDevcontainer = true;
-    const dcPath = findFile(repoPath, [
-      '.devcontainer/devcontainer.json',
-      '.devcontainer.json',
-      'devcontainer.json',
-    ]);
-    if (dcPath) {
-      try {
-        const dc = JSON.parse(fs.readFileSync(dcPath, 'utf-8'));
-        result.raw.devcontainer = dc;
-        result.detectedFiles.push(path.relative(repoPath, dcPath));
-        logger.info('Detected devcontainer', { path: dcPath });
-      } catch (e) {
-        logger.warn('Failed to parse devcontainer.json', { error: e.message });
-      }
-    }
-  }
-
-  // ── 2. Docker Compose metadata ──
-  // A compose file can sit alongside a Node/Python application. In that case
-  // the language detector below provides a more useful runnable entrypoint.
-  if (hasFile('docker-compose.yml') || hasFile('docker-compose.yaml') || hasFile('compose.yml') || hasFile('compose.yaml')) {
-    result.hasDockerCompose = true;
-    const composePath = findFile(repoPath, [
-      'docker-compose.yml', 'docker-compose.yaml',
-      'compose.yml', 'compose.yaml',
-    ]);
-    if (composePath) {
-      result.detectedFiles.push(path.basename(composePath));
-      // Parse services from compose file
-      const composeContent = fs.readFileSync(composePath, 'utf-8');
-      result.services = extractComposeServices(composeContent);
-      result.raw.compose = composeContent;
-
-      logger.info('Detected docker-compose', { services: result.services });
-    }
-  }
-
-  // ── 3. Dockerfile ──
-  if (hasFile('dockerfile')) {
+  const dockerfile = findName(dir, ['Dockerfile', 'Containerfile']);
+  if (dockerfile) {
     result.hasDockerfile = true;
-    result.detectedFiles.push('Dockerfile');
-    result.language = 'docker';
-    result.confidence = 'high';
-    result.startCommand = 'docker build -t app . && docker run app';
-    logger.info('Detected Dockerfile');
-    // Don't return — still try to detect language for enrichment
+    result.dockerfilePath = dockerfile;
+    result.detectedFiles.push(dockerfile);
   }
 
-  // ── 4. Monorepo detection ──
-  const monorepo = detectMonorepo(repoPath, hasFile);
-  if (monorepo) {
-    result.monorepoType = monorepo.type;
-    result.monorepoPackages = monorepo.packages;
-    result.detectedFiles.push(monorepo.configFile);
+  const composeFile = findName(dir, COMPOSE_FILES);
+  if (composeFile) {
+    result.hasDockerCompose = true;
+    result.composeFile = composeFile;
+    result.detectedFiles.push(composeFile);
   }
 
-  // ── 4b. GPU detection ──
-  result.requiresGpu = detectGpu(repoPath, files);
+  Object.assign(result, detectDevcontainer(dir));
+  if (result.hasDevcontainer) result.detectedFiles.push('.devcontainer');
 
-  // ── 5. Node.js ──
-  if (hasFile('package.json')) {
-    const detected = detectNode(repoPath);
-    if (detected) {
-      mergeDetection(result, detected);
-      result.detectedFiles.push('package.json');
-      if (!result.hasDockerfile) {
-        result.confidence = detected.startCommand ? 'high' : 'medium';
-      }
-      return result;
+  const app = detectNode(dir, workspaceRoot)
+    || detectPython(dir)
+    || detectGo(dir)
+    || detectRust(dir)
+    || detectJava(dir)
+    || detectRuby(dir)
+    || detectPhp(dir);
+
+  const repoPackages = workspaceRoot ? null : detectPackages(dir, app);
+  if (repoPackages) Object.assign(result, repoPackages);
+
+  const chosen = app
+    || (repoPackages ? null : detectHtml(dir))
+    || (repoPackages ? null : detectScripts(dir));
+  if (chosen) {
+    const { files = [], ...fields } = chosen;
+    Object.assign(result, fields);
+    result.detectedFiles.push(...files);
+  }
+
+  if (result.language === 'unknown' && !repoPackages) {
+    const command = readmeCommand(dir);
+    if (command) {
+      result.startCommand = command.text;
+      result.language = command.language;
+      result.detectedFiles.push('README');
     }
   }
 
-  // ── 6. Python ──
-  const pythonFile = findFile(repoPath, ['requirements.txt', 'pyproject.toml', 'Pipfile', 'setup.py', 'setup.cfg']);
-  if (pythonFile) {
-    const detected = detectPython(repoPath, path.basename(pythonFile));
-    if (detected) {
-      mergeDetection(result, detected);
-      result.detectedFiles.push(path.basename(pythonFile));
-      if (!result.hasDockerfile) {
-        result.confidence = detected.startCommand ? 'high' : 'medium';
-      }
-      return result;
-    }
-  }
-
-  // ── 7. Go ──
-  if (hasFile('go.mod')) {
-    const detected = detectGo(repoPath);
-    if (detected) {
-      mergeDetection(result, detected);
-      result.detectedFiles.push('go.mod');
-      if (!result.hasDockerfile) {
-        result.confidence = detected.startCommand ? 'high' : 'medium';
-      }
-      return result;
-    }
-  }
-
-  // ── 8. Rust (v2, basic detection) ──
-  if (hasFile('cargo.toml')) {
-    result.language = 'rust';
-    result.packageManager = 'cargo';
-    result.startCommand = 'cargo run';
-    result.confidence = result.hasDockerfile ? 'high' : 'medium';
-    result.detectedFiles.push('Cargo.toml');
-    return result;
-  }
-
-  // ── 9. Java/Kotlin ──
-  if (hasFile('pom.xml')) {
-    result.language = 'java';
-    result.packageManager = 'maven';
-    result.startCommand = 'mvn spring-boot:run';
-    result.confidence = result.hasDockerfile ? 'high' : 'low';
-    result.detectedFiles.push('pom.xml');
-    return result;
-  }
-  if (hasFile('build.gradle') || hasFile('build.gradle.kts')) {
-    result.language = 'java';
-    result.packageManager = 'gradle';
-    result.startCommand = './gradlew bootRun';
-    result.confidence = result.hasDockerfile ? 'high' : 'low';
-    result.detectedFiles.push('build.gradle');
-    return result;
-  }
-
-  // ── 10. Ruby ──
-  if (hasFile('gemfile')) {
-    result.language = 'ruby';
-    result.packageManager = 'bundler';
-    result.startCommand = 'bundle exec rails server';
-    result.confidence = 'low';
-    result.detectedFiles.push('Gemfile');
-    return result;
-  }
-
-  // ── 11. PHP ──
-  if (hasFile('composer.json')) {
-    result.language = 'php';
-    result.packageManager = 'composer';
-    result.startCommand = 'php -S 0.0.0.0:8000 -t public';
-    result.confidence = 'low';
-    result.detectedFiles.push('composer.json');
-    return result;
-  }
-
-  // ── 12. Static HTML / Web App ──
-  const htmlFiles = files.filter(f => f.toLowerCase().endsWith('.html') || f.toLowerCase().endsWith('.htm'));
-  if (htmlFiles.length > 0) {
-    result.language = 'html';
-    result.framework = 'static';
-    result.startCommand = 'nginx -g "daemon off;"';
+  // The project's own Docker setup is the best source, whatever the language.
+  if (result.hasDockerfile) {
     result.confidence = 'high';
-    result.detectedFiles.push(path.basename(htmlFiles[0]));
-    return result;
+    if (result.language === 'unknown') result.language = 'docker';
   }
 
-  // ── 13. README fallback ──
-  if (hasFile('readme.md') || hasFile('readme')) {
-    const readmePath = findFile(repoPath, ['README.md', 'readme.md', 'README', 'README.rst']);
-    if (readmePath) {
-      const commands = extractReadmeCommands(readmePath);
-      if (commands.length > 0) {
-        result.startCommand = commands[commands.length - 1]; // Last command is usually the run command
-        result.raw.readmeCommands = commands;
-        result.detectedFiles.push(path.basename(readmePath));
-        result.confidence = 'low';
-      }
-    }
-  }
-
-  // If Compose is the only runnable configuration, run it directly.
-  if (result.hasDockerCompose && result.language === 'unknown') {
-    result.language = 'docker-compose';
-    result.confidence = 'high';
-    result.startCommand = 'docker compose up';
-  }
-
-  // If a devcontainer is the only configuration, retain it so the caller can
-  // use its Dockerfile when one is declared, or report a precise limitation.
-  if (result.hasDevcontainer && result.language === 'unknown') {
-    result.language = 'devcontainer';
-    result.confidence = 'medium';
-  }
-
-  // If we have a Dockerfile but nothing else, that's still high confidence
-  if (result.hasDockerfile && result.language === 'unknown') {
-    result.language = 'docker';
-    result.confidence = 'high';
-  }
-
+  result.services = [...new Set(result.services)];
+  result.requiresGpu = detectGpu(dir);
+  result.port = FRAMEWORK_PORTS[result.framework] || LANGUAGE_PORTS[result.language] || 3000;
   return result;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ── Merge Helper ──
-// ─────────────────────────────────────────────────────────────────────────────
+// ── Node.js ──────────────────────────────────────────────────────────────
 
-/**
- * Safely merge detected fields into the result object.
- * Only overwrites fields that have defined, non-null values in the source,
- * preserving existing boolean flags and arrays already set on the target.
- */
-function mergeDetection(target, source) {
-  const preserveKeys = new Set([
-    'hasDockerfile', 'hasDevcontainer', 'hasDockerCompose',
-    'detectedFiles', 'monorepoType', 'monorepoPackages',
-  ]);
-  for (const [key, value] of Object.entries(source)) {
-    if (value === undefined || value === null) continue;
-    if (preserveKeys.has(key) && target[key]) continue; // Don't overwrite if already set
-    if (key === 'services' && Array.isArray(target.services) && target.services.length > 0) {
-      // Merge services arrays
-      target.services = [...new Set([...target.services, ...value])];
-    } else {
-      target[key] = value;
-    }
-  }
-}
+function detectNode(dir, workspaceRoot) {
+  const pkg = readJson(dir, 'package.json');
+  if (!pkg || typeof pkg !== 'object') return null;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ── Node.js Detection ──
-// ─────────────────────────────────────────────────────────────────────────────
+  const scripts = pkg.scripts || {};
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  const packageManager = nodePackageManager(dir, pkg, workspaceRoot);
+  const runScript = name => (name === 'start' ? `${packageManager} start` : `${packageManager} run ${name}`);
 
-function detectNode(repoPath) {
-  const pkgPath = path.join(repoPath, 'package.json');
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-    const result = {
-      language: 'node',
-      framework: null,
-      version: null,
-      packageManager: 'npm',
-      startCommand: null,
-      services: [],
-      raw: { packageJson: pkg },
-    };
+  let startCommand = null;
+  let confidence = 'low';
+  let buildCommand = null;
 
-    // Detect package manager from lockfile
-    if (fs.existsSync(path.join(repoPath, 'yarn.lock'))) {
-      result.packageManager = 'yarn';
-    } else if (fs.existsSync(path.join(repoPath, 'pnpm-lock.yaml'))) {
-      result.packageManager = 'pnpm';
-    } else if (fs.existsSync(path.join(repoPath, 'bun.lockb')) || fs.existsSync(path.join(repoPath, 'bun.lock'))) {
-      result.packageManager = 'bun';
-    }
-
-    // Detect Node version
-    if (pkg.engines && pkg.engines.node) {
-      result.version = pkg.engines.node;
-    }
-    // .nvmrc fallback
-    const nvmrcPath = path.join(repoPath, '.nvmrc');
-    if (!result.version && fs.existsSync(nvmrcPath)) {
-      result.version = fs.readFileSync(nvmrcPath, 'utf-8').trim();
-    }
-
-    // Detect start command
-    const scripts = pkg.scripts || {};
-    if (scripts.dev && !scripts.dev.includes('echo "Error')) {
-      result.startCommand = `${result.packageManager} run dev`;
-    } else if (scripts.start && scripts.start !== 'node index.js') {
-      result.startCommand = `${result.packageManager} start`;
-    } else if (scripts.serve) {
-      result.startCommand = `${result.packageManager} run serve`;
-    } else {
-      // Automatically verify actual entry point on disk (resolving default npm init index.js mismatches)
-      const possibleMains = [];
-      if (pkg.main && fs.existsSync(path.join(repoPath, pkg.main))) {
-        possibleMains.push(pkg.main);
-      }
-      possibleMains.push(
-        'server.js', 'app.js', 'main.js', 'api.js', 'index.js',
-        'src/server.js', 'src/app.js', 'src/main.js', 'src/index.js'
-      );
-      const actualEntry = possibleMains.find(file => fs.existsSync(path.join(repoPath, file)));
-      if (actualEntry) {
-        result.startCommand = `node ${actualEntry}`;
-      } else if (scripts.start) {
-        result.startCommand = `${result.packageManager} start`;
-      } else if (pkg.main) {
-        result.startCommand = `node ${pkg.main}`;
-      }
-    }
-
-    // Detect framework from dependencies
-    const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-
-    // Bail out for bare npm-init projects that are really static HTML sites.
-    // If no valid start command was found, no server-side framework is present,
-    // and the repo has .html files, let detection fall through to the static
-    // HTML template (Nginx) instead of generating a broken `node index.js`.
-    if (!result.startCommand) {
-      const serverDeps = ['express', 'fastify', 'koa', 'hono', '@nestjs/core', 'next', 'nuxt', 'nuxt3', 'vite', 'react-scripts', '@angular/core'];
-      const hasServerDep = serverDeps.some(dep => allDeps[dep]);
-      const hasHtmlFiles = fs.readdirSync(repoPath).some(f => /\.html?$/i.test(f));
-      if (!hasServerDep && hasHtmlFiles) {
-        logger.info('Bare package.json with HTML files — deferring to static HTML detection');
-        return null;
-      }
-    }
-
-    if (allDeps['vite']) {
-      result.framework = 'vite';
-    } else if (allDeps['next']) {
-      result.framework = 'nextjs';
-    } else if (allDeps['nuxt'] || allDeps['nuxt3']) {
-      result.framework = 'nuxt';
-    } else if (allDeps['@angular/core']) {
-      result.framework = 'angular';
-    } else if (allDeps['react'] && allDeps['react-scripts']) {
-      result.framework = 'create-react-app';
-    } else if (allDeps['react']) {
-      result.framework = 'react';
-    } else if (allDeps['vue']) {
-      result.framework = 'vue';
-    } else if (allDeps['svelte'] || allDeps['@sveltejs/kit']) {
-      result.framework = allDeps['@sveltejs/kit'] ? 'sveltekit' : 'svelte';
-    } else if (allDeps['express']) {
-      result.framework = 'express';
-    } else if (allDeps['fastify']) {
-      result.framework = 'fastify';
-    } else if (allDeps['koa']) {
-      result.framework = 'koa';
-    } else if (allDeps['hono']) {
-      result.framework = 'hono';
-    } else if (allDeps['nest'] || allDeps['@nestjs/core']) {
-      result.framework = 'nestjs';
-    }
-
-    // Detect required services from deps
-    if (allDeps['pg'] || allDeps['postgres'] || allDeps['@prisma/client']) result.services.push('postgres');
-    if (allDeps['redis'] || allDeps['ioredis']) result.services.push('redis');
-    if (allDeps['mongodb'] || allDeps['mongoose']) result.services.push('mongodb');
-    if (allDeps['mysql'] || allDeps['mysql2']) result.services.push('mysql');
-
-    // Detect split frontend/backend pattern: index.html alongside a server entry point
-    const hasIndexHtml = fs.existsSync(path.join(repoPath, 'index.html'));
-    const entryIsServer = result.startCommand && /^node\s+(server|app|api|main)/.test(result.startCommand);
-    if (hasIndexHtml && entryIsServer && allDeps['express']) {
-      result.hasStaticFrontend = true;
-    }
-
-    return result;
-  } catch (e) {
-    logger.warn('Failed to parse package.json', { error: e.message });
-    return null;
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ── Python Detection ──
-// ─────────────────────────────────────────────────────────────────────────────
-
-function detectPython(repoPath, manifestFile) {
-  const result = {
-    language: 'python',
-    framework: null,
-    version: null,
-    packageManager: 'pip',
-    startCommand: null,
-    services: [],
-    raw: {},
+  const usable = (name) => {
+    const body = scripts[name];
+    if (!body || /echo\s+["']?Error/i.test(body)) return false;
+    // "node index.js" is npm's default and often points at a missing file.
+    const file = body.match(/^node\s+([\w./-]+)$/);
+    return !file || exists(dir, file[1]) || exists(dir, `${file[1]}.js`);
   };
 
-  // Detect package manager
-  if (manifestFile === 'Pipfile') {
-    result.packageManager = 'pipenv';
-  } else if (manifestFile === 'pyproject.toml') {
-    const content = fs.readFileSync(path.join(repoPath, manifestFile), 'utf-8');
-    if (content.includes('[tool.poetry]')) {
-      result.packageManager = 'poetry';
-    }
-    result.raw.pyproject = content;
-  }
-
-  // Detect Python version
-  const pvPath = path.join(repoPath, '.python-version');
-  if (fs.existsSync(pvPath)) {
-    result.version = fs.readFileSync(pvPath, 'utf-8').trim();
-  }
-
-  // Detect framework from requirements/deps
-  const depsContent = readDepsContent(repoPath, manifestFile);
-
-  if (depsContent.includes('django')) {
-    result.framework = 'django';
-    result.startCommand = 'python manage.py runserver 0.0.0.0:8000';
-    // Check for manage.py
-    if (!fs.existsSync(path.join(repoPath, 'manage.py'))) {
-      // Try to find it in subdirectories
-      const managePy = findFileRecursive(repoPath, 'manage.py', 2);
-      if (managePy) {
-        const relPath = path.relative(repoPath, path.dirname(managePy));
-        result.startCommand = `cd ${relPath} && python manage.py runserver 0.0.0.0:8000`;
-      }
-    }
-  } else if (depsContent.includes('flask')) {
-    result.framework = 'flask';
-    result.startCommand = 'flask run --host=0.0.0.0';
-    // Check for common entry points
-    for (const entry of ['app.py', 'application.py', 'main.py', 'run.py']) {
-      if (fs.existsSync(path.join(repoPath, entry))) {
-        result.startCommand = `python ${entry}`;
-        break;
-      }
-    }
-  } else if (depsContent.includes('fastapi')) {
-    result.framework = 'fastapi';
-    // Common FastAPI entry points
-    for (const entry of ['main.py', 'app.py', 'app/main.py', 'src/main.py']) {
-      if (fs.existsSync(path.join(repoPath, entry))) {
-        const module = entry.replace(/\.py$/, '').replace(/\//g, '.');
-        result.startCommand = `uvicorn ${module}:app --host 0.0.0.0 --port 8000 --reload`;
-        break;
-      }
-    }
-    if (!result.startCommand) {
-      result.startCommand = 'uvicorn main:app --host 0.0.0.0 --port 8000';
-    }
-  } else if (depsContent.includes('streamlit')) {
-    result.framework = 'streamlit';
-    // Find the main streamlit file
-    for (const entry of ['app.py', 'main.py', 'streamlit_app.py']) {
-      if (fs.existsSync(path.join(repoPath, entry))) {
-        result.startCommand = `streamlit run ${entry} --server.address 0.0.0.0`;
-        break;
-      }
-    }
+  const script = ['dev', 'start', 'serve', 'develop'].find(usable);
+  if (script) {
+    startCommand = makeReachable(runScript(script), scripts[script], packageManager);
+    confidence = 'high';
+    if (script === 'start' && scripts.build) buildCommand = `${packageManager} run build`;
   } else {
-    // Generic Python — look for common entry points
-    for (const entry of ['main.py', 'app.py', 'run.py', 'server.py']) {
-      if (fs.existsSync(path.join(repoPath, entry))) {
-        result.startCommand = `python ${entry}`;
-        break;
-      }
+    const entry = [
+      typeof pkg.main === 'string' ? pkg.main.replace(/^\.\//, '') : null,
+      'server.js', 'app.js', 'main.js', 'api.js', 'index.js',
+      'src/server.js', 'src/app.js', 'src/main.js', 'src/index.js',
+    ].find(file => file && /^[\w./-]+$/.test(file) && exists(dir, file) && !isDir(path.join(dir, file)));
+    if (entry) {
+      startCommand = `node ${entry}`;
+      confidence = 'medium';
     }
   }
 
-  // Detect required services
-  if (depsContent.includes('psycopg') || depsContent.includes('sqlalchemy')) result.services.push('postgres');
-  if (depsContent.includes('redis')) result.services.push('redis');
-  if (depsContent.includes('pymongo')) result.services.push('mongodb');
-  if (depsContent.includes('mysqlclient') || depsContent.includes('pymysql')) result.services.push('mysql');
-  if (depsContent.includes('celery')) result.services.push('redis'); // Celery commonly uses Redis
+  const framework = nodeFramework(deps);
 
+  // A bare package.json next to HTML files is a static site, not a Node app.
+  if (!script && !framework && hasHtml(dir) && !startCommand) return null;
+
+  const entryFile = startCommand && startCommand.match(/^node\s+([\w./-]+)$/);
+  const hasStaticFrontend = Boolean(entryFile && deps.express && exists(dir, 'index.html')
+    && !/express\.static|sendFile/.test(read(dir, entryFile[1])));
+
+  const services = [];
+  if (deps.pg || deps.postgres) services.push('postgres');
+  if (deps.mysql || deps.mysql2) services.push('mysql');
+  if (deps.redis || deps.ioredis || deps.bullmq || deps.bull) services.push('redis');
+  if (deps.mongodb || deps.mongoose) services.push('mongodb');
+  if (deps.amqplib) services.push('rabbitmq');
+  const prisma = read(dir, 'prisma', 'schema.prisma').match(/datasource[^}]*provider\s*=\s*"(\w+)"/);
+  if (prisma) {
+    const service = { postgresql: 'postgres', mysql: 'mysql', mongodb: 'mongodb' }[prisma[1]];
+    if (service) services.push(service);
+  }
+
+  return {
+    language: 'node',
+    framework,
+    version: (pkg.engines && pkg.engines.node) || read(dir, '.nvmrc').trim() || read(dir, '.node-version').trim() || null,
+    packageManager,
+    startCommand,
+    buildCommand,
+    services,
+    confidence,
+    hasStaticFrontend,
+    usesPrisma: Boolean(prisma),
+    files: ['package.json'],
+  };
+}
+
+function nodePackageManager(dir, pkg, workspaceRoot) {
+  const places = [[dir, pkg]];
+  if (workspaceRoot) places.push([workspaceRoot, readJson(workspaceRoot, 'package.json') || {}]);
+  for (const [place, manifest] of places) {
+    const declared = String(manifest.packageManager || '').match(/^(npm|yarn|pnpm|bun)@/);
+    if (declared) return declared[1];
+    if (exists(place, 'pnpm-lock.yaml')) return 'pnpm';
+    if (exists(place, 'yarn.lock')) return 'yarn';
+    if (exists(place, 'bun.lockb') || exists(place, 'bun.lock')) return 'bun';
+    if (exists(place, 'package-lock.json')) return 'npm';
+  }
+  return 'npm';
+}
+
+function nodeFramework(deps) {
+  const known = [
+    ['next', 'nextjs'], ['nuxt', 'nuxt'], ['astro', 'astro'], ['gatsby', 'gatsby'],
+    ['@sveltejs/kit', 'sveltekit'], ['@angular/core', 'angular'], ['react-scripts', 'create-react-app'],
+    ['@nestjs/core', 'nestjs'], ['vite', 'vite'], ['express', 'express'], ['fastify', 'fastify'],
+    ['koa', 'koa'], ['hono', 'hono'], ['react', 'react'], ['vue', 'vue'], ['svelte', 'svelte'],
+  ];
+  const match = known.find(([dep]) => deps[dep]);
+  return match ? match[1] : null;
+}
+
+/** Dev servers often listen only inside the container; ask them not to. */
+function makeReachable(command, scriptBody, packageManager) {
+  const last = scriptBody.split('&&').pop().trim().replace(/^(?:cross-env\s+)?(?:\w+=\S*\s+)*/, '').replace(/^npx\s+/, '');
+  if (/[|;&"']/.test(last) || /(?:--host|--hostname|-H)\b/.test(last)) return command;
+
+  let flag = null;
+  if (/^vite(?:\s+(?:dev|serve|preview))?(?:\s+-|$)/.test(last)) flag = '--host 0.0.0.0';
+  else if (/^(?:nuxt|nuxi|astro)\s+(?:dev|preview)\b/.test(last)) flag = '--host 0.0.0.0';
+  else if (/^ng\s+(?:serve|s)\b/.test(last)) flag = '--host 0.0.0.0';
+  else if (/^(?:webpack-dev-server|webpack\s+serve)\b/.test(last)) flag = '--host 0.0.0.0';
+  else if (/^gatsby\s+develop\b/.test(last)) flag = '-H 0.0.0.0';
+  if (!flag) return command;
+  // Only npm needs "--" before extra arguments; others would pass it along.
+  return packageManager === 'npm' ? `${command} -- ${flag}` : `${command} ${flag}`;
+}
+
+// ── Python ───────────────────────────────────────────────────────────────
+
+function detectPython(dir) {
+  const manifest = findName(dir, PYTHON_MANIFESTS);
+  if (!manifest) return null;
+
+  const depsText = PYTHON_MANIFESTS.map(name => read(dir, name)).join('\n').toLowerCase()
+    .split('\n').filter(line => !line.trim().startsWith('#')).join('\n');
+  const has = name => new RegExp(`(?:^|["'\\s,\\[])${name}(?=$|["'\\s,\\[\\]=<>~!;@])`, 'm').test(depsText);
+
+  const pyproject = read(dir, 'pyproject.toml');
+  let packageManager = 'pip';
+  if (exists(dir, 'requirements.txt')) packageManager = 'pip';
+  else if (exists(dir, 'uv.lock')) packageManager = 'uv';
+  else if (/\[tool\.poetry\]/.test(pyproject) || exists(dir, 'poetry.lock')) packageManager = 'poetry';
+  else if (exists(dir, 'Pipfile')) packageManager = 'pipenv';
+
+  const files = sourceFiles(dir, ['.py'], 3);
+  let framework = null;
+  let startCommand = null;
+  let confidence = 'high';
+  const extraPackages = [];
+
+  if (has('django') || files.some(file => file.endsWith('manage.py'))) {
+    const manage = files.find(file => file === 'manage.py' || file.endsWith('/manage.py'));
+    if (manage) {
+      framework = 'django';
+      const folder = path.posix.dirname(manage);
+      const enter = folder === '.' ? '' : `cd ${quote(folder)} && `;
+      startCommand = `${enter}python manage.py migrate --noinput; python manage.py runserver 0.0.0.0:8000`;
+    }
+  }
+  if (!startCommand && has('streamlit')) {
+    const file = findSource(dir, files, /^\s*(?:import streamlit|from streamlit)/m, ['streamlit_app.py', 'app.py', 'main.py']);
+    if (file) {
+      framework = 'streamlit';
+      startCommand = `streamlit run ${quote(file)} --server.address 0.0.0.0 --server.port 8501 --server.headless true`;
+    }
+  }
+  if (!startCommand && has('gradio')) {
+    const file = findSource(dir, files, /\.launch\(/, ['app.py', 'main.py']);
+    if (file) {
+      framework = 'gradio';
+      startCommand = `python ${quote(file)}`;
+    }
+  }
+  if (!startCommand && has('fastapi')) {
+    const declaration = /^(\w+)\s*(?::\s*[\w.]+\s*)?=\s*(?:\w+\.)?FastAPI\(/m;
+    const file = findSource(dir, files, declaration, ['main.py', 'app.py', 'server.py', 'api.py']);
+    if (file) {
+      framework = 'fastapi';
+      const { base, module } = pythonModule(dir, file);
+      const variable = read(dir, file).match(declaration)[1];
+      const appDir = base === '.' ? '' : ` --app-dir ${quote(base)}`;
+      startCommand = `uvicorn ${module}:${variable}${appDir} --host 0.0.0.0 --port 8000`;
+      if (!has('uvicorn')) extraPackages.push('uvicorn');
+    }
+  }
+  if (!startCommand && has('flask')) {
+    const names = ['app.py', 'main.py', 'run.py', 'wsgi.py', 'application.py', 'server.py'];
+    const runnable = findSource(dir, files, /^\s+\w+\.run\(|^\w+\.run\(/m, names);
+    const declared = findSource(dir, files, /=\s*(?:\w+\.)?Flask\(/, names);
+    if (runnable && !path.posix.dirname(runnable).includes('/')) {
+      framework = 'flask';
+      startCommand = `python ${quote(runnable)}`;
+    } else if (declared) {
+      framework = 'flask';
+      const target = declared.endsWith('/__init__.py') ? path.posix.dirname(declared) : declared;
+      startCommand = `FLASK_APP=${quote(target)} flask run --host=0.0.0.0 --port=5000`;
+    }
+  }
+  if (!startCommand) {
+    const entry = ['main.py', 'app.py', 'run.py', 'server.py', '__main__.py'].find(name => files.includes(name));
+    startCommand = entry ? `python ${entry}` : null;
+    confidence = entry ? 'medium' : 'low';
+  }
+
+  const services = [];
+  if (has('psycopg2') || has('psycopg2-binary') || has('psycopg') || has('asyncpg')) services.push('postgres');
+  if (has('mysqlclient') || has('pymysql') || has('mysql-connector-python')) services.push('mysql');
+  if (has('redis') || has('django-redis')) services.push('redis');
+  if (has('pymongo') || has('motor') || has('mongoengine')) services.push('mongodb');
+  if (has('pika')) services.push('rabbitmq');
+
+  const version = read(dir, '.python-version').trim()
+    || (read(dir, 'runtime.txt').match(/python-([\d.]+)/) || [])[1]
+    || (pyproject.match(/(?:requires-python|^python)\s*=\s*["']([^"']+)/m) || [])[1]
+    || null;
+
+  return { language: 'python', framework, version, packageManager, startCommand, services, confidence, extraPackages, files: [manifest] };
+}
+
+/** Find a source file by content, preferring conventional names. */
+function findSource(dir, files, pattern, preferred) {
+  const matches = files.filter(file => pattern.test(read(dir, file)));
+  for (const name of preferred) {
+    const match = matches.find(file => path.posix.basename(file) === name);
+    if (match) return match;
+  }
+  return matches[0] || null;
+}
+
+/** Work out the import path of a Python file and the folder it starts from. */
+function pythonModule(dir, file) {
+  const parts = file.replace(/\.py$/, '').split('/');
+  let start = parts.length - 1;
+  while (start > 0 && exists(dir, ...parts.slice(0, start), '__init__.py')) start--;
+  if (start === parts.length - 1 && start > 0) {
+    // Not a package, but its own imports may still treat the folder as one.
+    const folder = parts[start - 1];
+    if (new RegExp(`^\\s*(?:from|import)\\s+${folder}\\b`, 'm').test(read(dir, file))) start--;
+  }
+  return { base: parts.slice(0, start).join('/') || '.', module: parts.slice(start).join('.') };
+}
+
+// ── Go, Rust, Java, Ruby, PHP ────────────────────────────────────────────
+
+function detectGo(dir) {
+  const mod = read(dir, 'go.mod');
+  if (!mod) return null;
+
+  const isMain = folder => list(path.join(dir, folder))
+    .some(name => name.endsWith('.go') && !name.endsWith('_test.go') && /^package main\b/m.test(read(dir, folder, name)));
+  const commands = list(path.join(dir, 'cmd'), { dirs: true }).map(name => `cmd/${name}`).filter(isMain);
+
+  let target = null;
+  let confidence = 'high';
+  if (isMain('.')) target = '.';
+  else if (commands.length) {
+    const preferred = commands.find(name => /server|api|web|app|http/i.test(name)) || commands[0];
+    target = `./${preferred}`;
+    if (commands.length > 1) confidence = 'medium';
+  } else confidence = 'low';
+
+  const services = [];
+  if (/github\.com\/(?:lib\/pq|jackc\/pgx)|gorm\.io\/driver\/postgres/.test(mod)) services.push('postgres');
+  if (/github\.com\/go-sql-driver\/mysql|gorm\.io\/driver\/mysql/.test(mod)) services.push('mysql');
+  if (/github\.com\/(?:go-redis|redis\/go-redis)/.test(mod)) services.push('redis');
+  if (/go\.mongodb\.org\/mongo-driver/.test(mod)) services.push('mongodb');
+
+  const framework = [['gin-gonic/gin', 'gin'], ['gofiber/fiber', 'fiber'], ['labstack/echo', 'echo'], ['gorilla/mux', 'gorilla'], ['go-chi/chi', 'chi']]
+    .find(([name]) => mod.includes(`github.com/${name}`));
+
+  return {
+    language: 'go',
+    framework: framework ? framework[1] : null,
+    version: (mod.match(/^go\s+(\d+\.\d+)/m) || [])[1] || null,
+    packageManager: 'go',
+    startCommand: target ? `go run ${target}` : null,
+    services,
+    confidence,
+    files: ['go.mod'],
+  };
+}
+
+function detectRust(dir) {
+  const manifest = read(dir, 'Cargo.toml');
+  if (!manifest) return null;
+  const runnable = exists(dir, 'src', 'main.rs') || /^\[\[bin\]\]/m.test(manifest);
+  const framework = ['axum', 'actix-web', 'rocket', 'warp'].find(name => new RegExp(`^${name}\\s*=`, 'm').test(manifest));
+  return {
+    language: 'rust',
+    framework: framework || null,
+    packageManager: 'cargo',
+    startCommand: runnable ? 'cargo run --release' : null,
+    confidence: runnable ? 'medium' : 'low',
+    files: ['Cargo.toml'],
+  };
+}
+
+function detectJava(dir) {
+  const pom = read(dir, 'pom.xml');
+  const gradleFile = findName(dir, ['build.gradle', 'build.gradle.kts']);
+  if (!pom && !gradleFile) return null;
+
+  const build = pom || read(dir, gradleFile);
+  const spring = /spring-boot|org\.springframework\.boot/.test(build);
+  const version = (build.match(/<(?:java\.version|maven\.compiler\.release|maven\.compiler\.source)>\s*([\d.]+)/)
+    || build.match(/JavaLanguageVersion\.of\((\d+)\)/)
+    || build.match(/sourceCompatibility\s*=\s*['"]?(?:JavaVersion\.VERSION_)?([\d.]+)/) || [])[1] || null;
+  const services = [];
+  if (/org\.postgresql/.test(build)) services.push('postgres');
+  if (/mysql-connector/.test(build)) services.push('mysql');
+  const jars = pom ? 'target' : 'build/libs';
+  return {
+    language: 'java',
+    framework: spring ? 'spring-boot' : null,
+    version,
+    packageManager: pom ? 'maven' : 'gradle',
+    startCommand: spring ? `exec java -jar $(ls ${jars}/*.jar | grep -vE '(plain|sources|javadoc)\\.jar$' | head -n 1)` : null,
+    services,
+    confidence: spring ? 'medium' : 'low',
+    hasWrapper: exists(dir, pom ? 'mvnw' : 'gradlew'),
+    files: [pom ? 'pom.xml' : gradleFile],
+  };
+}
+
+function detectRuby(dir) {
+  const gemfile = read(dir, 'Gemfile');
+  if (!gemfile) return null;
+  const has = name => new RegExp(`^\\s*gem\\s+["']${name}["']`, 'm').test(gemfile);
+
+  let framework = null;
+  let startCommand = null;
+  if (has('rails')) {
+    framework = 'rails';
+    startCommand = 'bundle exec rails db:prepare; bundle exec rails server -b 0.0.0.0 -p 3000';
+  } else if (has('jekyll') || has('github-pages')) {
+    framework = 'jekyll';
+    startCommand = 'bundle exec jekyll serve --host 0.0.0.0 --port 4000';
+  } else if (exists(dir, 'config.ru')) {
+    framework = 'rack';
+    startCommand = 'bundle exec rackup --host 0.0.0.0 --port 3000';
+  }
+  const services = [];
+  if (has('pg')) services.push('postgres');
+  if (has('mysql2')) services.push('mysql');
+  if (has('redis') || has('sidekiq')) services.push('redis');
+  return {
+    language: 'ruby',
+    framework,
+    version: (read(dir, '.ruby-version').match(/(\d+\.\d+)/) || gemfile.match(/^ruby\s+["'][^\d]*(\d+\.\d+)/m) || [])[1] || null,
+    packageManager: 'bundler',
+    startCommand,
+    services,
+    confidence: startCommand ? 'medium' : 'low',
+    files: ['Gemfile'],
+  };
+}
+
+function detectPhp(dir) {
+  const composer = readJson(dir, 'composer.json');
+  const publicIndex = exists(dir, 'public', 'index.php');
+  const rootIndex = exists(dir, 'index.php');
+  if (!composer && !rootIndex) return null;
+
+  if (exists(dir, 'artisan')) {
+    return {
+      language: 'php', framework: 'laravel', packageManager: 'composer', confidence: 'medium', files: ['composer.json'],
+      startCommand: 'php artisan migrate --force; php artisan serve --host 0.0.0.0 --port 8000',
+    };
+  }
+  return {
+    language: 'php',
+    packageManager: composer ? 'composer' : null,
+    startCommand: publicIndex || rootIndex ? `php -S 0.0.0.0:8000 -t ${publicIndex ? 'public' : '.'}` : null,
+    confidence: publicIndex || rootIndex ? 'medium' : 'low',
+    files: [composer ? 'composer.json' : 'index.php'],
+  };
+}
+
+// ── Static sites, loose scripts, README ──────────────────────────────────
+
+function hasHtml(dir) {
+  return list(dir).some(name => /\.html?$/i.test(name));
+}
+
+function detectHtml(dir) {
+  const folder = ['.', 'public', 'dist', 'src', 'docs', 'www', 'site'].find(name => hasHtml(path.join(dir, name)));
+  if (!folder) return null;
+  const names = list(path.join(dir, folder)).filter(name => /\.html?$/i.test(name));
+  const page = names.find(name => /^index\.html?$/i.test(name)) || names[0];
+  return {
+    language: 'html',
+    framework: 'static',
+    startCommand: 'nginx -g "daemon off;"',
+    confidence: folder === '.' || /^index\./i.test(page) ? 'high' : 'medium',
+    staticDir: folder,
+    staticPage: page,
+    files: [folder === '.' ? page : `${folder}/${page}`],
+  };
+}
+
+/** Python files without any dependency list. */
+function detectScripts(dir) {
+  const entry = ['main.py', 'app.py', 'run.py', 'server.py'].find(name => exists(dir, name));
+  if (!entry) return null;
+  return { language: 'python', packageManager: 'pip', startCommand: `python ${entry}`, confidence: 'low', files: [entry] };
+}
+
+function commandLanguage(command) {
+  const rules = [
+    [/^(?:npm|npx|yarn|pnpm|bun|node)\b/, 'node'], [/^(?:python3?|pip3?|flask|uvicorn|streamlit|gunicorn|poetry|uv)\b/, 'python'],
+    [/^go\b/, 'go'], [/^cargo\b/, 'rust'], [/^(?:mvn|java|\.\/mvnw|\.\/gradlew|gradle)\b/, 'java'],
+    [/^(?:ruby|rails|bundle)\b/, 'ruby'], [/^(?:php|composer)\b/, 'php'],
+  ];
+  const rule = rules.find(([pattern]) => pattern.test(command));
+  return rule ? rule[1] : 'unknown';
+}
+
+/** Last run-like command in the README's code blocks. */
+function readmeCommand(dir) {
+  const name = findName(dir, ['README.md', 'README', 'README.rst', 'README.txt']);
+  if (!name) return null;
+  const commands = [];
+  for (const [, block] of read(dir, name).matchAll(/```(?:bash|shell|sh|zsh|console)?[ \t]*\r?\n([\s\S]*?)```/gi)) {
+    for (const line of block.split('\n')) {
+      const command = line.replace(/^\s*[$>]\s*/, '').trim();
+      if (/^(?:npm (?:start|run)|yarn|pnpm|bun|python3?|go run|cargo run|ruby|bundle exec|rails|php|node|flask|uvicorn|streamlit)\b/.test(command)
+        && !/\b(?:install|test|lint|add|build|venv)\b/.test(command)) commands.push(command);
+    }
+  }
+  if (!commands.length) return null;
+  const text = commands[commands.length - 1];
+  return { text, language: commandLanguage(text) };
+}
+
+// ── Repositories with several apps ───────────────────────────────────────
+
+function isRunnablePackage(dir) {
+  const pkg = readJson(dir, 'package.json');
+  if (pkg) return Boolean(pkg.scripts && (pkg.scripts.dev || pkg.scripts.start || pkg.scripts.serve)) || exists(dir, 'Dockerfile');
+  return MANIFESTS.some(name => name !== 'package.json' && exists(dir, name));
+}
+
+function detectPackages(dir, app) {
+  const rootPkg = readJson(dir, 'package.json');
+  const marker = [['nx.json', 'nx'], ['turbo.json', 'turbo'], ['lerna.json', 'lerna'], ['pnpm-workspace.yaml', 'pnpm-workspace']]
+    .find(([name]) => exists(dir, name));
+  const declared = rootPkg && (Array.isArray(rootPkg.workspaces) ? rootPkg.workspaces : rootPkg.workspaces && rootPkg.workspaces.packages);
+
+  if (marker || declared) {
+    const folders = new Set(['apps', 'packages', 'libs', 'services']);
+    const direct = new Set();
+    for (const pattern of declared || []) {
+      const match = String(pattern).match(/^(?:\.\/)?([\w.-]+)(\/\*{1,2})?$/);
+      if (match) (match[2] ? folders : direct).add(match[1]);
+    }
+    const packages = [...direct].filter(name => isRunnablePackage(path.join(dir, name)));
+    for (const folder of folders) {
+      for (const name of list(path.join(dir, folder), { dirs: true })) {
+        if (isRunnablePackage(path.join(dir, folder, name))) packages.push(`${folder}/${name}`);
+      }
+    }
+    if (packages.length) {
+      return { monorepoType: marker ? marker[1] : 'workspaces', monorepoPackages: packages, workspace: true, detectedFiles: marker ? [marker[0]] : [] };
+    }
+  }
+
+  // Separate apps in folders, such as "frontend" and "backend".
+  if (app && app.startCommand) return null;
+  if (!app && exists(dir, 'index.html')) return null;
+  const packages = list(dir, { dirs: true })
+    .filter(name => !name.startsWith('.') && !SKIP_DIRS.has(name.toLowerCase()) && !/^(?:docs?|examples?|scripts)$/i.test(name))
+    .filter(name => isRunnablePackage(path.join(dir, name)));
+  return packages.length ? { monorepoType: 'folders', monorepoPackages: packages, workspace: false } : null;
+}
+
+// ── Dev Containers and GPU ───────────────────────────────────────────────
+
+function detectDevcontainer(dir) {
+  const file = ['.devcontainer/devcontainer.json', '.devcontainer.json'].find(name => exists(dir, name));
+  if (!file) return {};
+  const result = { hasDevcontainer: true };
+  try {
+    // This format allows comments and trailing commas.
+    const text = read(dir, file)
+      .replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (match, string) => string || '')
+      .replace(/,(\s*[}\]])/g, '$1');
+    const data = JSON.parse(text);
+    const dockerfile = data.dockerFile || (data.build && data.build.dockerfile);
+    const target = dockerfile && path.posix.normalize(path.posix.join(path.posix.dirname(file), dockerfile));
+    if (target && !target.startsWith('..') && exists(dir, target)) result.devcontainerDockerfile = target;
+  } catch { /* an unreadable devcontainer file is simply not used */ }
   return result;
 }
 
-function readDepsContent(repoPath, manifestFile) {
-  try {
-    const content = fs.readFileSync(path.join(repoPath, manifestFile), 'utf-8').toLowerCase();
-    // Also check requirements.txt if it exists alongside pyproject/Pipfile
-    const reqPath = path.join(repoPath, 'requirements.txt');
-    if (manifestFile !== 'requirements.txt' && fs.existsSync(reqPath)) {
-      return content + '\n' + fs.readFileSync(reqPath, 'utf-8').toLowerCase();
-    }
-    return content;
-  } catch {
-    return '';
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ── Go Detection ──
-// ─────────────────────────────────────────────────────────────────────────────
-
-function detectGo(repoPath) {
-  const goModPath = path.join(repoPath, 'go.mod');
-  try {
-    const content = fs.readFileSync(goModPath, 'utf-8');
-    const result = {
-      language: 'go',
-      framework: null,
-      version: null,
-      packageManager: 'go',
-      startCommand: 'go run .',
-      services: [],
-      raw: { goMod: content },
-    };
-
-    // Extract Go version
-    const versionMatch = content.match(/^go\s+(\d+\.\d+(?:\.\d+)?)/m);
-    if (versionMatch) {
-      result.version = versionMatch[1];
-    }
-
-    // Detect framework
-    if (content.includes('github.com/gin-gonic/gin')) {
-      result.framework = 'gin';
-    } else if (content.includes('github.com/gofiber/fiber')) {
-      result.framework = 'fiber';
-    } else if (content.includes('github.com/labstack/echo')) {
-      result.framework = 'echo';
-    } else if (content.includes('github.com/gorilla/mux')) {
-      result.framework = 'gorilla';
-    }
-
-    // Check for cmd directory (Go convention)
-    const cmdDir = path.join(repoPath, 'cmd');
-    if (fs.existsSync(cmdDir) && fs.statSync(cmdDir).isDirectory()) {
-      const cmds = fs.readdirSync(cmdDir).filter(f => {
-        const p = path.join(cmdDir, f);
-        return fs.statSync(p).isDirectory();
-      });
-      if (cmds.length === 1) {
-        result.startCommand = `go run ./cmd/${cmds[0]}`;
-      } else if (cmds.length > 1) {
-        result.startCommand = `go run ./cmd/${cmds[0]}`; // Default to first
-        result.raw.availableCmds = cmds;
-      }
-    }
-
-    // Detect services
-    if (content.includes('github.com/lib/pq') || content.includes('github.com/jackc/pgx')) {
-      result.services.push('postgres');
-    }
-    if (content.includes('github.com/go-redis/redis') || content.includes('github.com/redis/go-redis')) {
-      result.services.push('redis');
-    }
-    if (content.includes('go.mongodb.org/mongo-driver')) {
-      result.services.push('mongodb');
-    }
-
-    return result;
-  } catch (e) {
-    logger.warn('Failed to parse go.mod', { error: e.message });
-    return null;
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ── Monorepo Detection ──
-// ─────────────────────────────────────────────────────────────────────────────
-
-function detectMonorepo(repoPath, hasFile) {
-  // Nx
-  if (hasFile('nx.json')) {
-    return {
-      type: 'nx',
-      configFile: 'nx.json',
-      packages: listMonorepoPackages(repoPath, ['apps', 'packages', 'libs']),
-    };
-  }
-
-  // Lerna
-  if (hasFile('lerna.json')) {
-    return {
-      type: 'lerna',
-      configFile: 'lerna.json',
-      packages: listMonorepoPackages(repoPath, ['packages']),
-    };
-  }
-
-  // Turborepo
-  if (hasFile('turbo.json')) {
-    return {
-      type: 'turbo',
-      configFile: 'turbo.json',
-      packages: listMonorepoPackages(repoPath, ['apps', 'packages']),
-    };
-  }
-
-  // pnpm workspace
-  if (hasFile('pnpm-workspace.yaml')) {
-    return {
-      type: 'pnpm-workspace',
-      configFile: 'pnpm-workspace.yaml',
-      packages: listMonorepoPackages(repoPath, ['packages', 'apps']),
-    };
-  }
-
-  return null;
-}
-
-function listMonorepoPackages(repoPath, possibleDirs) {
-  const packages = [];
-  for (const dir of possibleDirs) {
-    const dirPath = path.join(repoPath, dir);
-    if (fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory()) {
-      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          packages.push(`${dir}/${entry.name}`);
-        }
-      }
-    }
-  }
-  return packages.length > 0 ? packages : null;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ── GPU / CUDA Detection ──
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
- * Detect whether a repository requires GPU/CUDA support.
- * Checks Python/Node/Go dependency files and scans source code for CUDA usage.
+ * Only flag libraries and code that cannot work without a GPU. Most machine
+ * learning projects also run on a CPU, so "torch" alone is not a signal.
  */
-function detectGpu(repoPath, files) {
-  const fileSet = new Set(files.map(f => f.toLowerCase()));
-
-  // ── Check Python deps for GPU libraries ──
-  const pythonDepFiles = ['requirements.txt', 'pyproject.toml', 'pipfile', 'setup.py', 'setup.cfg'];
-  for (const depFile of pythonDepFiles) {
-    if (fileSet.has(depFile)) {
-      try {
-        const content = fs.readFileSync(path.join(repoPath, depFile), 'utf-8').toLowerCase();
-        const gpuLibs = ['torch', 'tensorflow', 'tensorflow-gpu', 'cupy', 'nvidia-', 'cuda-python',
-          'jax[cuda', 'pycuda', 'numba', 'rapids', 'cudf', 'cuml', 'onnxruntime-gpu'];
-        if (gpuLibs.some(lib => content.includes(lib))) {
-          logger.info('GPU requirement detected from Python deps', { file: depFile });
-          return true;
-        }
-      } catch { /* ignore */ }
-    }
-  }
-
-  // ── Check Node.js deps for GPU libraries ──
-  if (fileSet.has('package.json')) {
-    try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(repoPath, 'package.json'), 'utf-8'));
-      const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-      const gpuNodeLibs = ['@tensorflow/tfjs-node-gpu', 'gpu.js', 'cuda'];
-      if (gpuNodeLibs.some(lib => allDeps[lib])) {
-        logger.info('GPU requirement detected from Node deps');
-        return true;
-      }
-    } catch { /* ignore */ }
-  }
-
-  // ── Scan source files for CUDA / GPU imports ──
-  const sourceExts = ['.py', '.cu', '.cuh', '.cpp', '.c', '.go', '.rs'];
-  const cudaPatterns = [
-    /import\s+(?:torch|tensorflow|cupy|pycuda)/i,
-    /from\s+(?:torch|tensorflow|cupy|pycuda)\s+import/i,
-    /#include\s*[<"]cuda/i,
-    /cuda\.h/i,
-    /cudaMalloc|cudaMemcpy|cudaFree/,
-    /torch\.cuda\.is_available/,
-    /tf\.config\..*gpu/i,
-    /with\s+tf\.device.*gpu/i,
-  ];
-
-  const sourceFiles = collectSourceFiles(repoPath, sourceExts, 2);
-  for (const filePath of sourceFiles) {
-    try {
-      const content = fs.readFileSync(filePath, 'utf-8');
-      if (cudaPatterns.some(pattern => pattern.test(content))) {
-        logger.info('GPU requirement detected from source code', { file: path.relative(repoPath, filePath) });
-        return true;
-      }
-    } catch { /* ignore */ }
-  }
-
-  // ── Check for .cu files (CUDA source) ──
-  if (files.some(f => f.toLowerCase().endsWith('.cu') || f.toLowerCase().endsWith('.cuh'))) {
-    logger.info('GPU requirement detected from .cu files');
-    return true;
-  }
-
-  return false;
+function detectGpu(dir) {
+  const deps = PYTHON_MANIFESTS.map(name => read(dir, name)).join('\n').toLowerCase();
+  if (/^\s*["']?(?:cupy|pycuda|cudf|cuml|tensorflow-gpu|onnxruntime-gpu|nvidia-[\w-]+|faiss-gpu|bitsandbytes|vllm)\b/m.test(deps)
+    || /\+cu\d{2,3}\b|jax\[cuda/.test(deps)) return true;
+  if (sourceFiles(dir, ['.cu', '.cuh'], 2).length) return true;
+  return sourceFiles(dir, ['.py'], 2, 200).some((file) => {
+    const text = read(dir, file);
+    return /\.cuda\(\)|\.to\(["']cuda|device\s*=\s*["']cuda/.test(text) && !/cuda\.is_available/.test(text);
+  });
 }
 
-/**
- * Collect source files with given extensions up to a max depth.
- */
-function collectSourceFiles(dirPath, extensions, maxDepth, currentDepth = 0) {
-  if (currentDepth > maxDepth) return [];
-  const results = [];
-  try {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(dirPath, entry.name);
-      if (entry.isFile() && extensions.some(ext => entry.name.endsWith(ext))) {
-        results.push(fullPath);
-      } else if (entry.isDirectory()
-        && !entry.name.startsWith('.')
-        && entry.name !== 'node_modules'
-        && entry.name !== '__pycache__'
-        && entry.name !== 'vendor'
-        && entry.name !== 'dist'
-        && entry.name !== 'build') {
-        results.push(...collectSourceFiles(fullPath, extensions, maxDepth, currentDepth + 1));
-      }
-    }
-  } catch { /* ignore */ }
-  return results;
+function quote(value) {
+  return /^[\w./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ── README Command Extraction (lightweight NLP fallback) ──
-// ─────────────────────────────────────────────────────────────────────────────
-
-function extractReadmeCommands(readmePath) {
-  try {
-    const content = fs.readFileSync(readmePath, 'utf-8');
-    const commands = [];
-
-    // Match fenced code blocks (```bash, ```shell, ```sh, or plain ```)
-    const codeBlockRe = /```(?:bash|shell|sh|zsh|console)?\s*\n([\s\S]*?)```/gi;
-    let match;
-    while ((match = codeBlockRe.exec(content)) !== null) {
-      const block = match[1].trim();
-      const lines = block.split('\n')
-        .map(l => l.replace(/^\$\s*/, '').trim())  // Strip $ prompt
-        .filter(l => l && !l.startsWith('#'));       // Skip comments
-      commands.push(...lines);
-    }
-
-    // Filter to likely install/run commands
-    const runCommands = commands.filter(cmd =>
-      /^(npm|yarn|pnpm|bun|pip|python|go |cargo |ruby |rails |php |node |make|docker|flask|uvicorn|streamlit)/i.test(cmd)
-    );
-
-    return runCommands;
-  } catch {
-    return [];
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ── Compose Service Extraction ──
-// ─────────────────────────────────────────────────────────────────────────────
-
-function extractComposeServices(composeContent) {
-  const services = [];
-  // Simple YAML parsing — look for known service image names
-  const imagePattern = /image:\s*['"]?(\S+?)['"]?\s*$/gm;
-  let match;
-  while ((match = imagePattern.exec(composeContent)) !== null) {
-    const image = match[1].toLowerCase();
-    if (image.includes('postgres')) services.push('postgres');
-    else if (image.includes('redis')) services.push('redis');
-    else if (image.includes('mongo')) services.push('mongodb');
-    else if (image.includes('mysql') || image.includes('mariadb')) services.push('mysql');
-    else if (image.includes('rabbitmq')) services.push('rabbitmq');
-    else if (image.includes('elasticsearch')) services.push('elasticsearch');
-    else if (image.includes('nginx')) services.push('nginx');
-  }
-  return [...new Set(services)];
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ── File Utilities ──
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * List all files in a directory (1 level deep + known subdirs).
- */
-function listFiles(dirPath) {
-  const files = [];
-  try {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isFile()) {
-        files.push(entry.name);
-      } else if (entry.isDirectory() && ['.devcontainer', 'cmd', 'src', 'app'].includes(entry.name)) {
-        // Check one level deeper for known important subdirs
-        const subEntries = fs.readdirSync(path.join(dirPath, entry.name), { withFileTypes: true });
-        for (const sub of subEntries) {
-          if (sub.isFile()) {
-            files.push(`${entry.name}/${sub.name}`);
-          }
-        }
-      }
-    }
-  } catch {
-    // ignore errors
-  }
-  return files;
-}
-
-/**
- * Find the first existing file from a list of candidate paths.
- */
-function findFile(basePath, candidates) {
-  for (const candidate of candidates) {
-    const fullPath = path.join(basePath, candidate);
-    if (fs.existsSync(fullPath)) return fullPath;
-  }
-  return null;
-}
-
-/**
- * Recursively find a file up to a max depth.
- */
-function findFileRecursive(basePath, filename, maxDepth, currentDepth = 0) {
-  if (currentDepth > maxDepth) return null;
-  try {
-    const entries = fs.readdirSync(basePath, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isFile() && entry.name === filename) {
-        return path.join(basePath, entry.name);
-      }
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
-        const found = findFileRecursive(path.join(basePath, entry.name), filename, maxDepth, currentDepth + 1);
-        if (found) return found;
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-module.exports = { detect };
+module.exports = { detect, commandLanguage, FRAMEWORK_PORTS, LANGUAGE_PORTS };
