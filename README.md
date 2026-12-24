@@ -112,7 +112,6 @@ server/      Node.js server
   services/    cloning, detection, planning, Docker, AI and sessions
   utils/       Dockerfile templates, secret scanning and helpers
   tests/       automated checks
-backend/     earlier Python version, kept for reference
 ```
 
 ## License
