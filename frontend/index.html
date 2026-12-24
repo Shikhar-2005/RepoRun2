@@ -9,18 +9,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <style>
-    /* ── Reset & Variables ── */
-    *, *::before, *::after {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 
     :root {
       --bg-primary: #0a0a0f;
       --bg-secondary: #12121a;
       --bg-card: rgba(255, 255, 255, 0.03);
-      --bg-card-hover: rgba(255, 255, 255, 0.06);
       --border: rgba(255, 255, 255, 0.08);
       --border-focus: rgba(99, 102, 241, 0.5);
       --text-primary: #f0f0f5;
@@ -39,108 +33,66 @@
     }
 
     html { height: 100%; }
-
     body {
-      min-height: 100vh;
-      font-family: var(--font-sans);
-      background: var(--bg-primary);
-      color: var(--text-primary);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      overflow-x: hidden;
-      padding: 2rem 0 4rem;
+      min-height: 100vh; font-family: var(--font-sans);
+      background: var(--bg-primary); color: var(--text-primary);
+      display: flex; flex-direction: column; align-items: center;
+      overflow-x: hidden; padding: 2rem 0 4rem;
     }
 
-    /* ── Animated gradient background mesh ── */
     body::before {
-      content: '';
-      position: fixed;
-      top: -50%; left: -50%;
+      content: ''; position: fixed; top: -50%; left: -50%;
       width: 200%; height: 200%;
       background:
-        radial-gradient(ellipse at 20% 50%, rgba(99, 102, 241, 0.08) 0%, transparent 50%),
-        radial-gradient(ellipse at 80% 20%, rgba(168, 85, 247, 0.06) 0%, transparent 50%),
-        radial-gradient(ellipse at 50% 80%, rgba(59, 130, 246, 0.05) 0%, transparent 50%);
-      animation: meshFloat 20s ease-in-out infinite;
-      z-index: 0;
-      pointer-events: none;
+        radial-gradient(ellipse at 20% 50%, rgba(99,102,241,0.08) 0%, transparent 50%),
+        radial-gradient(ellipse at 80% 20%, rgba(168,85,247,0.06) 0%, transparent 50%),
+        radial-gradient(ellipse at 50% 80%, rgba(59,130,246,0.05) 0%, transparent 50%);
+      animation: meshFloat 20s ease-in-out infinite; z-index: 0; pointer-events: none;
     }
-
     @keyframes meshFloat {
-      0%, 100% { transform: translate(0, 0) rotate(0deg); }
-      33% { transform: translate(2%, -1%) rotate(1deg); }
-      66% { transform: translate(-1%, 1%) rotate(-0.5deg); }
+      0%, 100% { transform: translate(0,0) rotate(0deg); }
+      33% { transform: translate(2%,-1%) rotate(1deg); }
+      66% { transform: translate(-1%,1%) rotate(-0.5deg); }
     }
 
-    /* ── Grid overlay ── */
     body::after {
-      content: '';
-      position: fixed; inset: 0;
+      content: ''; position: fixed; inset: 0;
       background-image:
         linear-gradient(rgba(255,255,255,0.015) 1px, transparent 1px),
         linear-gradient(90deg, rgba(255,255,255,0.015) 1px, transparent 1px);
-      background-size: 60px 60px;
-      z-index: 0;
-      pointer-events: none;
+      background-size: 60px 60px; z-index: 0; pointer-events: none;
     }
 
-    .container {
-      position: relative;
-      z-index: 1;
-      width: 100%;
-      max-width: 780px;
-      padding: 0 2rem;
-    }
+    .container { position: relative; z-index: 1; width: 100%; max-width: 780px; padding: 0 2rem; }
 
-    /* ── Brand ── */
-    .brand {
-      text-align: center;
-      margin-bottom: 3rem;
-      margin-top: 2rem;
-    }
-
+    .brand { text-align: center; margin-bottom: 3rem; margin-top: 2rem; }
     .brand-icon {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 64px; height: 64px;
-      border-radius: 16px;
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 64px; height: 64px; border-radius: 16px;
       background: linear-gradient(135deg, var(--gradient-start), var(--gradient-end));
-      margin-bottom: 1.25rem;
-      box-shadow: 0 0 40px var(--accent-glow);
+      margin-bottom: 1.25rem; box-shadow: 0 0 40px var(--accent-glow);
       animation: iconPulse 3s ease-in-out infinite;
     }
-
     @keyframes iconPulse {
       0%, 100% { box-shadow: 0 0 40px var(--accent-glow); }
-      50% { box-shadow: 0 0 60px var(--accent-glow), 0 0 80px rgba(168, 85, 247, 0.1); }
+      50% { box-shadow: 0 0 60px var(--accent-glow), 0 0 80px rgba(168,85,247,0.1); }
     }
-
     .brand-icon svg { width: 32px; height: 32px; fill: white; }
-
     .brand h1 {
       font-size: 2rem; font-weight: 800; letter-spacing: -0.03em;
       background: linear-gradient(135deg, var(--text-primary), var(--text-secondary));
       -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
     }
-
     .brand p { margin-top: 0.5rem; color: var(--text-secondary); font-size: 0.95rem; }
 
-    /* ── Card ── */
     .card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 2rem;
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 16px; padding: 2rem;
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
       transition: border-color 0.3s ease;
     }
+    .card:hover { border-color: rgba(255,255,255,0.12); }
 
-    .card:hover { border-color: rgba(255, 255, 255, 0.12); }
-
-    /* ── Input group ── */
     .input-group { display: flex; gap: 0.75rem; margin-bottom: 1.5rem; }
     .input-group label {
       display: block; font-size: 0.8rem; font-weight: 600;
@@ -149,55 +101,43 @@
     }
     .input-wrapper { flex: 1; display: flex; flex-direction: column; }
 
-    #repoUrl {
+    .text-input {
       width: 100%; padding: 0.85rem 1rem;
       background: var(--bg-secondary); border: 1px solid var(--border);
       border-radius: 10px; color: var(--text-primary);
       font-family: var(--font-mono); font-size: 0.9rem; outline: none;
       transition: border-color 0.25s ease, box-shadow 0.25s ease;
     }
-    #repoUrl::placeholder { color: var(--text-muted); }
-    #repoUrl:focus { border-color: var(--border-focus); box-shadow: 0 0 0 3px var(--accent-glow); }
+    .text-input::placeholder { color: var(--text-muted); }
+    .text-input:focus { border-color: var(--border-focus); box-shadow: 0 0 0 3px var(--accent-glow); }
 
-    /* ── Deploy button ── */
-    #deployBtn {
+    .action-btn {
       display: inline-flex; align-items: center; justify-content: center;
-      gap: 0.5rem; align-self: flex-end;
-      padding: 0.85rem 1.75rem;
+      gap: 0.5rem; padding: 0.85rem 1.75rem;
       background: linear-gradient(135deg, var(--gradient-start), var(--gradient-end));
       color: white; font-family: var(--font-sans); font-weight: 600; font-size: 0.9rem;
       border: none; border-radius: 10px; cursor: pointer;
       transition: transform 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
       white-space: nowrap; min-width: 170px;
     }
-    #deployBtn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 30px var(--accent-glow); }
-    #deployBtn:active:not(:disabled) { transform: translateY(0); }
-    #deployBtn:disabled { opacity: 0.5; cursor: not-allowed; }
-    #deployBtn .spinner {
+    .action-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 8px 30px var(--accent-glow); }
+    .action-btn:active:not(:disabled) { transform: translateY(0); }
+    .action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .action-btn .spinner {
       display: none; width: 16px; height: 16px;
       border: 2px solid rgba(255,255,255,0.3); border-top-color: white;
       border-radius: 50%; animation: spin 0.6s linear infinite;
     }
-    #deployBtn.loading .spinner { display: block; }
-    #deployBtn.loading .btn-text { display: none; }
-
+    .action-btn.loading .spinner { display: block; }
+    .action-btn.loading .btn-text { display: none; }
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    /* ── Logs ── */
     .logs-section { margin-top: 1.5rem; }
     .logs-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; }
-    .logs-header span {
-      font-size: 0.8rem; font-weight: 600; color: var(--text-secondary);
-      text-transform: uppercase; letter-spacing: 0.08em;
-    }
-
-    .status-dot {
-      width: 6px; height: 6px; border-radius: 50%;
-      background: var(--text-muted); transition: background 0.3s ease;
-    }
+    .logs-header span { font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.08em; }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); transition: background 0.3s ease; }
     .status-dot.active { background: var(--success); box-shadow: 0 0 8px rgba(34,197,94,0.5); animation: dotPulse 1.5s ease-in-out infinite; }
     .status-dot.error { background: var(--error); box-shadow: 0 0 8px rgba(239,68,68,0.5); }
-
     @keyframes dotPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 
     #logsOutput {
@@ -210,7 +150,6 @@
     #logsOutput::-webkit-scrollbar { width: 4px; }
     #logsOutput::-webkit-scrollbar-track { background: transparent; }
     #logsOutput::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
-
     .log-entry { display: block; padding: 2px 0; }
     .log-entry .timestamp { color: var(--text-muted); margin-right: 0.5rem; }
     .log-entry.success { color: var(--success); }
@@ -218,18 +157,13 @@
     .log-entry.info { color: var(--accent-hover); }
     .log-entry.warn { color: var(--warning); }
 
-    /* ── Results Panel ── */
-    .results-panel { display: none; margin-top: 1.5rem; animation: fadeSlideIn 0.4s ease-out; }
-    .results-panel.visible { display: block; }
-
-    @keyframes fadeSlideIn {
-      from { opacity: 0; transform: translateY(12px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
+    /* ── Panels ── */
+    .panel { display: none; margin-top: 1.5rem; animation: fadeSlideIn 0.4s ease-out; }
+    .panel.visible { display: block; }
+    @keyframes fadeSlideIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
 
     .result-section { margin-bottom: 1.25rem; }
     .result-section:last-child { margin-bottom: 0; }
-
     .result-label {
       display: flex; align-items: center; gap: 0.5rem;
       font-size: 0.75rem; font-weight: 600; color: var(--text-secondary);
@@ -237,40 +171,64 @@
     }
     .result-label .icon { font-size: 0.9rem; }
 
-    /* ── Build status banner ── */
+    /* ── Env var inputs ── */
+    .env-input-group { display: flex; flex-direction: column; gap: 0.75rem; }
+    .env-input-row { display: flex; align-items: center; gap: 0.6rem; }
+    .env-input-label {
+      min-width: 160px; padding: 0.55rem 0.8rem;
+      background: rgba(245,158,11,0.08); border: 1px solid rgba(245,158,11,0.2);
+      border-radius: 6px; font-family: var(--font-mono);
+      font-size: 0.8rem; font-weight: 500; color: var(--warning);
+    }
+    .env-input-field {
+      flex: 1; padding: 0.55rem 0.8rem;
+      background: var(--bg-secondary); border: 1px solid var(--border);
+      border-radius: 8px; color: var(--text-primary);
+      font-family: var(--font-mono); font-size: 0.82rem; outline: none;
+      transition: border-color 0.2s ease;
+    }
+    .env-input-field::placeholder { color: var(--text-muted); }
+    .env-input-field:focus { border-color: var(--border-focus); }
+    .env-skip-note {
+      font-size: 0.78rem; color: var(--text-muted); font-style: italic;
+      margin-top: 0.25rem;
+    }
+    .build-run-row { display: flex; justify-content: flex-end; margin-top: 1rem; }
+
+    /* ── Build banner ── */
     .build-banner {
       display: flex; align-items: center; gap: 0.75rem;
       padding: 1rem 1.25rem; border-radius: 10px;
-      font-weight: 600; font-size: 0.95rem;
+      font-weight: 600; font-size: 0.95rem; margin-bottom: 1.25rem;
+    }
+    .build-banner.success-banner { background: rgba(34,197,94,0.08); border: 1px solid rgba(34,197,94,0.25); color: var(--success); }
+    .build-banner.failed-banner { background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.25); color: var(--error); }
+    .build-banner .banner-icon { font-size: 1.3rem; }
+    .build-banner .banner-meta { font-weight: 400; font-size: 0.8rem; color: var(--text-secondary); margin-left: auto; }
+
+    /* ── Container running banner ── */
+    .container-banner {
+      display: flex; align-items: center; gap: 0.75rem;
+      padding: 1rem 1.25rem; border-radius: 10px;
+      background: rgba(99,102,241,0.08); border: 1px solid rgba(99,102,241,0.25);
       margin-bottom: 1.25rem;
     }
-    .build-banner.success-banner {
-      background: rgba(34, 197, 94, 0.08);
-      border: 1px solid rgba(34, 197, 94, 0.25);
-      color: var(--success);
+    .container-banner .banner-icon { font-size: 1.3rem; }
+    .container-banner a {
+      color: var(--accent-hover); font-weight: 600; font-size: 0.95rem;
+      text-decoration: none; transition: color 0.2s;
     }
-    .build-banner.failed-banner {
-      background: rgba(239, 68, 68, 0.08);
-      border: 1px solid rgba(239, 68, 68, 0.25);
-      color: var(--error);
-    }
-    .build-banner .banner-icon { font-size: 1.3rem; }
-    .build-banner .banner-meta {
-      font-weight: 400; font-size: 0.8rem; color: var(--text-secondary);
-      margin-left: auto;
-    }
+    .container-banner a:hover { color: white; text-decoration: underline; }
+    .container-banner .banner-meta { font-weight: 400; font-size: 0.8rem; color: var(--text-secondary); margin-left: auto; }
 
-    /* ── Stack Badge ── */
     .stack-badge {
       display: inline-flex; align-items: center; gap: 0.4rem;
       padding: 0.5rem 1rem;
       background: linear-gradient(135deg, rgba(99,102,241,0.12), rgba(168,85,247,0.08));
-      border: 1px solid rgba(99,102,241,0.2);
-      border-radius: 8px; font-family: var(--font-sans);
+      border: 1px solid rgba(99,102,241,0.2); border-radius: 8px;
       font-size: 0.9rem; font-weight: 600; color: var(--accent-hover);
     }
 
-    /* ── Env Tags ── */
     .env-tags { display: flex; flex-wrap: wrap; gap: 0.4rem; }
     .env-tag {
       display: inline-block; padding: 0.3rem 0.65rem;
@@ -280,129 +238,58 @@
     }
     .env-none { color: var(--text-muted); font-style: italic; font-size: 0.85rem; }
 
-    /* ── Heal History ── */
     .heal-timeline { display: flex; flex-direction: column; gap: 0.75rem; }
-    .heal-entry {
-      padding: 0.85rem 1rem;
-      background: rgba(245, 158, 11, 0.04);
-      border: 1px solid rgba(245, 158, 11, 0.12);
-      border-radius: 8px;
-    }
-    .heal-entry-header {
-      display: flex; align-items: center; gap: 0.5rem;
-      font-size: 0.78rem; font-weight: 600; color: var(--warning);
-      margin-bottom: 0.4rem;
-    }
-    .heal-entry-reason {
-      font-size: 0.82rem; line-height: 1.55; color: var(--text-secondary);
-    }
-    .heal-entry-error {
-      margin-top: 0.4rem; padding: 0.5rem 0.7rem;
-      background: rgba(0,0,0,0.3); border-radius: 6px;
-      font-family: var(--font-mono); font-size: 0.72rem;
-      line-height: 1.5; color: var(--error);
-      max-height: 80px; overflow-y: auto;
-    }
+    .heal-entry { padding: 0.85rem 1rem; background: rgba(245,158,11,0.04); border: 1px solid rgba(245,158,11,0.12); border-radius: 8px; }
+    .heal-entry-header { display: flex; align-items: center; gap: 0.5rem; font-size: 0.78rem; font-weight: 600; color: var(--warning); margin-bottom: 0.4rem; }
+    .heal-entry-reason { font-size: 0.82rem; line-height: 1.55; color: var(--text-secondary); }
 
-    /* ── Dockerfile Block ── */
-    .dockerfile-block {
-      position: relative;
-      background: var(--bg-secondary);
-      border: 1px solid var(--border);
-      border-radius: 10px; overflow: hidden;
-    }
-    .dockerfile-header {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 0.6rem 1rem;
-      background: rgba(255,255,255,0.02);
-      border-bottom: 1px solid var(--border);
-    }
+    .dockerfile-block { position: relative; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .dockerfile-header { display: flex; align-items: center; justify-content: space-between; padding: 0.6rem 1rem; background: rgba(255,255,255,0.02); border-bottom: 1px solid var(--border); }
     .dockerfile-header span { font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted); }
-    .copy-btn {
-      padding: 0.3rem 0.7rem;
-      background: rgba(255,255,255,0.05); border: 1px solid var(--border);
-      border-radius: 6px; color: var(--text-secondary);
-      font-family: var(--font-sans); font-size: 0.72rem; font-weight: 500;
-      cursor: pointer; transition: background 0.2s ease, color 0.2s ease;
-    }
+    .copy-btn { padding: 0.3rem 0.7rem; background: rgba(255,255,255,0.05); border: 1px solid var(--border); border-radius: 6px; color: var(--text-secondary); font-family: var(--font-sans); font-size: 0.72rem; font-weight: 500; cursor: pointer; transition: background 0.2s ease, color 0.2s ease; }
     .copy-btn:hover { background: rgba(255,255,255,0.1); color: var(--text-primary); }
     .copy-btn.copied { color: var(--success); border-color: rgba(34,197,94,0.3); }
     .dockerfile-block pre { margin: 0; padding: 1rem; overflow-x: auto; }
-    .dockerfile-block code {
-      font-family: var(--font-mono); font-size: 0.8rem;
-      line-height: 1.65; color: var(--text-primary); white-space: pre;
-    }
-    .dockerfile-block pre::-webkit-scrollbar { height: 4px; }
-    .dockerfile-block pre::-webkit-scrollbar-track { background: transparent; }
-    .dockerfile-block pre::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+    .dockerfile-block code { font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.65; color: var(--text-primary); white-space: pre; }
 
-    /* ── Error block ── */
-    .error-block {
-      padding: 1rem;
-      background: rgba(239, 68, 68, 0.05);
-      border: 1px solid rgba(239, 68, 68, 0.2);
-      border-radius: 10px;
-      font-family: var(--font-mono);
-      font-size: 0.78rem; line-height: 1.6;
-      color: var(--error);
-      max-height: 250px; overflow-y: auto;
-      white-space: pre-wrap; word-break: break-word;
-    }
+    .error-block { padding: 1rem; background: rgba(239,68,68,0.05); border: 1px solid rgba(239,68,68,0.2); border-radius: 10px; font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.6; color: var(--error); max-height: 250px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+    .build-explanation { padding: 0.85rem 1rem; background: rgba(34,197,94,0.04); border: 1px solid rgba(34,197,94,0.12); border-radius: 8px; font-size: 0.85rem; line-height: 1.6; color: var(--text-secondary); }
 
-    /* ── Build explanation ── */
-    .build-explanation {
-      padding: 0.85rem 1rem;
-      background: rgba(34,197,94,0.04);
-      border: 1px solid rgba(34,197,94,0.12);
-      border-radius: 8px;
-      font-size: 0.85rem; line-height: 1.6; color: var(--text-secondary);
-    }
-
-    /* ── Footer ── */
     .footer { text-align: center; margin-top: 2rem; font-size: 0.78rem; color: var(--text-muted); }
     .footer a { color: var(--text-secondary); text-decoration: none; transition: color 0.2s ease; }
     .footer a:hover { color: var(--accent-hover); }
 
-    /* ── Responsive ── */
     @media (max-width: 520px) {
       .container { padding: 0 1.25rem; }
       .input-group { flex-direction: column; }
-      #deployBtn { width: 100%; }
+      .action-btn { width: 100%; }
       .brand h1 { font-size: 1.6rem; }
       .card { padding: 1.5rem; }
+      .env-input-row { flex-direction: column; align-items: stretch; }
+      .env-input-label { min-width: auto; }
     }
   </style>
 </head>
 <body>
-
   <div class="container">
-    <!-- Brand -->
     <div class="brand">
       <div class="brand-icon">
-        <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-          <path d="M13 10V3L4 14h7v7l9-11h-7z"/>
-        </svg>
+        <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
       </div>
       <h1>RepoRun</h1>
       <p>AI-powered deployment for any GitHub repository</p>
     </div>
 
-    <!-- Card -->
     <div class="card">
+      <!-- Step 1: URL input -->
       <div class="input-group">
         <div class="input-wrapper">
           <label for="repoUrl">Repository URL</label>
-          <input
-            type="url"
-            id="repoUrl"
-            placeholder="https://github.com/owner/repo"
-            autocomplete="off"
-            spellcheck="false"
-          />
+          <input type="url" id="repoUrl" class="text-input" placeholder="https://github.com/owner/repo" autocomplete="off" spellcheck="false" />
         </div>
-        <button id="deployBtn" type="button">
+        <button id="analyzeBtn" class="action-btn" type="button">
           <span class="spinner"></span>
-          <span class="btn-text">⚡ Deploy with AI</span>
+          <span class="btn-text">⚡ Analyze with AI</span>
         </button>
       </div>
 
@@ -413,36 +300,29 @@
           <span>Status Logs</span>
         </div>
         <div id="logsOutput">
-          <span class="log-entry info"><span class="timestamp">[ready]</span>Paste a GitHub URL and hit Deploy.</span>
+          <span class="log-entry info"><span class="timestamp">[ready]</span>Paste a GitHub URL and hit Analyze.</span>
         </div>
       </div>
 
-      <!-- Results Panel -->
-      <div class="results-panel" id="resultsPanel">
-        <!-- Build Status Banner -->
-        <div id="buildBanner" class="build-banner" style="display:none;"></div>
-
-        <!-- Stack -->
+      <!-- Step 2: Env var input panel (shown after analysis) -->
+      <div class="panel" id="envPanel">
         <div class="result-section">
           <div class="result-label"><span class="icon">🔍</span> Detected Stack</div>
           <div class="stack-badge" id="detectedStack"></div>
         </div>
 
-        <!-- Required Envs -->
         <div class="result-section">
-          <div class="result-label"><span class="icon">🔑</span> Required Environment Variables</div>
-          <div class="env-tags" id="requiredEnvs"></div>
+          <div class="result-label"><span class="icon">🔑</span> Environment Variables</div>
+          <div id="envInputArea"></div>
         </div>
 
-        <!-- Self-Heal History (shown only when there were retries) -->
-        <div class="result-section" id="healSection" style="display:none;">
-          <div class="result-label"><span class="icon">🔧</span> Self-Heal History</div>
-          <div class="heal-timeline" id="healTimeline"></div>
+        <div class="result-section">
+          <div class="result-label"><span class="icon">📋</span> Build Explanation</div>
+          <div class="build-explanation" id="buildExplanation"></div>
         </div>
 
-        <!-- Dockerfile -->
         <div class="result-section">
-          <div class="result-label"><span class="icon">🐳</span> Final Dockerfile</div>
+          <div class="result-label"><span class="icon">🐳</span> Generated Dockerfile</div>
           <div class="dockerfile-block">
             <div class="dockerfile-header">
               <span>Dockerfile</span>
@@ -452,254 +332,312 @@
           </div>
         </div>
 
-        <!-- Error log (shown only on failure) -->
+        <div class="build-run-row">
+          <button id="buildBtn" class="action-btn" type="button">
+            <span class="spinner"></span>
+            <span class="btn-text">🚀 Build & Run</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Step 3: Build results panel -->
+      <div class="panel" id="resultsPanel">
+        <div id="buildBanner" class="build-banner" style="display:none;"></div>
+        <div id="containerBanner" class="container-banner" style="display:none;"></div>
+
+        <div class="result-section" id="healSection" style="display:none;">
+          <div class="result-label"><span class="icon">🔧</span> Self-Heal History</div>
+          <div class="heal-timeline" id="healTimeline"></div>
+        </div>
+
+        <div class="result-section" id="finalDockerSection">
+          <div class="result-label"><span class="icon">🐳</span> Final Dockerfile</div>
+          <div class="dockerfile-block">
+            <div class="dockerfile-header">
+              <span>Dockerfile</span>
+              <button class="copy-btn" id="copyBtn2">Copy</button>
+            </div>
+            <pre><code id="dockerfileCode2"></code></pre>
+          </div>
+        </div>
+
         <div class="result-section" id="errorSection" style="display:none;">
           <div class="result-label"><span class="icon">🚨</span> Last Build Error</div>
           <div class="error-block" id="errorBlock"></div>
         </div>
-
-        <!-- Build Explanation -->
-        <div class="result-section">
-          <div class="result-label"><span class="icon">📋</span> Build Explanation</div>
-          <div class="build-explanation" id="buildExplanation"></div>
-        </div>
       </div>
     </div>
 
-    <!-- Footer -->
     <div class="footer">
-      Built with purpose · <a href="https://github.com/Shikhar-2005/RepoRun" target="_blank" rel="noopener">GitHub</a>
+      Built with purpose · <a href="https://github.com/Shikhar-2005/RepoRun2" target="_blank" rel="noopener">GitHub</a>
     </div>
   </div>
 
   <script>
+    // ── DOM refs ──
     const repoInput = document.getElementById('repoUrl');
-    const deployBtn = document.getElementById('deployBtn');
+    const analyzeBtn = document.getElementById('analyzeBtn');
+    const buildBtn = document.getElementById('buildBtn');
     const logsOutput = document.getElementById('logsOutput');
     const statusDot = document.getElementById('statusDot');
+    const envPanel = document.getElementById('envPanel');
     const resultsPanel = document.getElementById('resultsPanel');
-    const buildBanner = document.getElementById('buildBanner');
     const detectedStack = document.getElementById('detectedStack');
-    const requiredEnvs = document.getElementById('requiredEnvs');
+    const envInputArea = document.getElementById('envInputArea');
+    const buildExplanation = document.getElementById('buildExplanation');
+    const dockerfileCode = document.getElementById('dockerfileCode');
+    const copyBtn = document.getElementById('copyBtn');
+    const buildBanner = document.getElementById('buildBanner');
+    const containerBanner = document.getElementById('containerBanner');
     const healSection = document.getElementById('healSection');
     const healTimeline = document.getElementById('healTimeline');
-    const dockerfileCode = document.getElementById('dockerfileCode');
+    const dockerfileCode2 = document.getElementById('dockerfileCode2');
+    const copyBtn2 = document.getElementById('copyBtn2');
     const errorSection = document.getElementById('errorSection');
     const errorBlock = document.getElementById('errorBlock');
-    const buildExplanation = document.getElementById('buildExplanation');
-    const copyBtn = document.getElementById('copyBtn');
 
-    let lastDockerfile = '';
+    // ── State ──
+    let analyzeData = null; // stores { dockerfile, fileTree, required_envs, ... }
 
-    function ts() {
-      return new Date().toLocaleTimeString('en-US', { hour12: false });
-    }
+    function ts() { return new Date().toLocaleTimeString('en-US', { hour12: false }); }
+    function escapeHtml(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
 
-    function escapeHtml(text) {
-      const d = document.createElement('div');
-      d.textContent = text;
-      return d.innerHTML;
-    }
-
-    function appendLog(message, type = '') {
-      const entry = document.createElement('span');
-      entry.className = `log-entry ${type}`;
-      entry.innerHTML = `<span class="timestamp">[${ts()}]</span>${escapeHtml(message)}`;
+    function appendLog(msg, type = '') {
+      const e = document.createElement('span');
+      e.className = `log-entry ${type}`;
+      e.innerHTML = `<span class="timestamp">[${ts()}]</span>${escapeHtml(msg)}`;
       logsOutput.appendChild(document.createTextNode('\n'));
-      logsOutput.appendChild(entry);
+      logsOutput.appendChild(e);
       logsOutput.scrollTop = logsOutput.scrollHeight;
     }
 
-    function setLoading(loading) {
-      deployBtn.disabled = loading;
-      deployBtn.classList.toggle('loading', loading);
-      statusDot.classList.toggle('active', loading);
+    function setBtnLoading(btn, loading) {
+      btn.disabled = loading;
+      btn.classList.toggle('loading', loading);
     }
 
-    function renderResults(data, status) {
-      // ── Build banner ──
-      buildBanner.style.display = 'flex';
-      buildBanner.className = 'build-banner';
-      if (status === 'success') {
-        const healed = data.healHistory && data.healHistory.length > 0;
-        buildBanner.classList.add('success-banner');
-        buildBanner.innerHTML = `
-          <span class="banner-icon">✅</span>
-          <span>${healed ? 'Build Successful &amp; Self-Healed!' : 'Build Successful!'}</span>
-          <span class="banner-meta">${data.attempts} attempt${data.attempts > 1 ? 's' : ''} · ${data.imageTag}</span>
-        `;
-      } else {
-        buildBanner.classList.add('failed-banner');
-        buildBanner.innerHTML = `
-          <span class="banner-icon">❌</span>
-          <span>Build Failed after ${data.attempts} attempt${data.attempts > 1 ? 's' : ''}</span>
-          <span class="banner-meta">${data.imageTag}</span>
-        `;
-      }
-
-      // ── Stack ──
-      detectedStack.textContent = data.detected_stack;
-
-      // ── Env vars ──
-      requiredEnvs.innerHTML = '';
-      if (data.required_envs && data.required_envs.length > 0) {
-        data.required_envs.forEach(env => {
-          const tag = document.createElement('span');
-          tag.className = 'env-tag';
-          tag.textContent = env;
-          requiredEnvs.appendChild(tag);
-        });
-      } else {
-        const none = document.createElement('span');
-        none.className = 'env-none';
-        none.textContent = 'No environment variables detected';
-        requiredEnvs.appendChild(none);
-      }
-
-      // ── Self-Heal History ──
-      if (data.healHistory && data.healHistory.length > 0) {
-        healSection.style.display = 'block';
-        healTimeline.innerHTML = '';
-        data.healHistory.forEach((h, i) => {
-          const el = document.createElement('div');
-          el.className = 'heal-entry';
-          el.innerHTML = `
-            <div class="heal-entry-header">🔄 Attempt ${h.attempt} failed → Self-heal #${i + 1}</div>
-            <div class="heal-entry-reason">${escapeHtml(h.reasoning)}</div>
-            <div class="heal-entry-error">${escapeHtml(h.errorSnippet)}</div>
-          `;
-          healTimeline.appendChild(el);
-        });
-      } else {
-        healSection.style.display = 'none';
-      }
-
-      // ── Dockerfile ──
-      lastDockerfile = data.dockerfile;
-      dockerfileCode.textContent = data.dockerfile;
-
-      // ── Error log (only on failure) ──
-      if (status !== 'success' && data.lastError) {
-        errorSection.style.display = 'block';
-        errorBlock.textContent = data.lastError;
-      } else {
-        errorSection.style.display = 'none';
-      }
-
-      // ── Build explanation ──
-      buildExplanation.textContent = data.build_command_explanation;
-
-      // ── Show panel ──
-      resultsPanel.classList.remove('visible');
-      void resultsPanel.offsetWidth;
-      resultsPanel.classList.add('visible');
-      resultsPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    function setupCopy(btn, getText) {
+      btn.addEventListener('click', async () => {
+        const text = getText();
+        if (!text) return;
+        try { await navigator.clipboard.writeText(text); } catch {
+          const ta = document.createElement('textarea'); ta.value = text;
+          document.body.appendChild(ta); ta.select(); document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        btn.textContent = 'Copied!'; btn.classList.add('copied');
+        setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('copied'); }, 2000);
+      });
     }
 
-    // Copy button
-    copyBtn.addEventListener('click', async () => {
-      if (!lastDockerfile) return;
-      try {
-        await navigator.clipboard.writeText(lastDockerfile);
-        copyBtn.textContent = 'Copied!';
-        copyBtn.classList.add('copied');
-        setTimeout(() => { copyBtn.textContent = 'Copy'; copyBtn.classList.remove('copied'); }, 2000);
-      } catch {
-        const ta = document.createElement('textarea');
-        ta.value = lastDockerfile;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        copyBtn.textContent = 'Copied!';
-        copyBtn.classList.add('copied');
-        setTimeout(() => { copyBtn.textContent = 'Copy'; copyBtn.classList.remove('copied'); }, 2000);
-      }
-    });
+    setupCopy(copyBtn, () => analyzeData?.dockerfile || '');
+    setupCopy(copyBtn2, () => dockerfileCode2.textContent || '');
 
-    deployBtn.addEventListener('click', async () => {
+    // ── Phase 1: Analyze ──
+    analyzeBtn.addEventListener('click', async () => {
       const repoUrl = repoInput.value.trim();
+      if (!repoUrl) { appendLog('Please enter a repository URL.', 'error'); repoInput.focus(); return; }
 
-      if (!repoUrl) {
-        appendLog('Please enter a repository URL.', 'error');
-        repoInput.focus();
-        return;
-      }
+      const pat = /^https?:\/\/(www\.)?github\.com\/[\w.-]+\/[\w.-]+/i;
+      if (!pat.test(repoUrl)) { appendLog('Invalid GitHub URL.', 'error'); return; }
 
-      const githubPattern = /^https?:\/\/(www\.)?github\.com\/[\w.-]+\/[\w.-]+/i;
-      if (!githubPattern.test(repoUrl)) {
-        appendLog('Invalid GitHub URL. Expected format: https://github.com/owner/repo', 'error');
-        statusDot.classList.add('error');
-        setTimeout(() => statusDot.classList.remove('error'), 2000);
-        return;
-      }
-
-      // Reset
+      // Reset panels
+      envPanel.classList.remove('visible');
       resultsPanel.classList.remove('visible');
-      buildBanner.style.display = 'none';
-      errorSection.style.display = 'none';
-      healSection.style.display = 'none';
+      analyzeData = null;
 
-      setLoading(true);
+      setBtnLoading(analyzeBtn, true);
+      statusDot.classList.add('active');
       appendLog(`Analyzing repository: ${repoUrl}`, 'info');
       appendLog('Fetching file tree and README from GitHub...', 'info');
       appendLog('Generating infrastructure with AI...', 'info');
-      appendLog('Cloning repo & building Docker image — this may take a few minutes...', 'warn');
 
       try {
-        const response = await fetch('/api/deploy', {
+        const res = await fetch('/api/analyze', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ repoUrl }),
         });
+        const result = await res.json();
 
-        const result = await response.json();
-
-        if (response.ok && (result.status === 'success' || result.status === 'failed')) {
+        if (res.ok && result.status === 'analyzed') {
           const d = result.data;
-          const isSuccess = result.status === 'success';
+          analyzeData = { ...d, repoUrl };
 
-          appendLog(`Stack detected: ${d.detected_stack}`, 'info');
+          appendLog(`Stack detected: ${d.detected_stack}`, 'success');
+          appendLog(`Found ${d.required_envs.length} required env var(s)`, 'info');
 
-          if (d.healHistory && d.healHistory.length > 0) {
-            d.healHistory.forEach((h, i) => {
-              appendLog(`Self-heal #${i + 1}: ${h.reasoning}`, 'warn');
+          // Show stack
+          detectedStack.textContent = d.detected_stack;
+
+          // Show dockerfile
+          dockerfileCode.textContent = d.dockerfile;
+
+          // Show build explanation
+          buildExplanation.textContent = d.build_command_explanation;
+
+          // Build env var input fields
+          envInputArea.innerHTML = '';
+          if (d.required_envs.length > 0) {
+            const group = document.createElement('div');
+            group.className = 'env-input-group';
+            d.required_envs.forEach(envName => {
+              const row = document.createElement('div');
+              row.className = 'env-input-row';
+              row.innerHTML = `
+                <span class="env-input-label">${escapeHtml(envName)}</span>
+                <input type="text" class="env-input-field" data-env="${escapeHtml(envName)}"
+                       placeholder="Enter value for ${escapeHtml(envName)}" />
+              `;
+              group.appendChild(row);
             });
-          }
+            const note = document.createElement('div');
+            note.className = 'env-skip-note';
+            note.textContent = 'Leave blank to skip. These will be injected into the running container.';
+            group.appendChild(note);
+            envInputArea.appendChild(group);
 
-          if (isSuccess) {
-            appendLog(`Build succeeded in ${d.attempts} attempt(s)! Image: ${d.imageTag}`, 'success');
-            if (d.healHistory && d.healHistory.length > 0) {
-              appendLog('Build Successful & Self-Healed!', 'success');
-            }
+            appendLog('Fill in the environment variables below, then click Build & Run.', 'warn');
           } else {
-            appendLog(`Build failed after ${d.attempts} attempt(s).`, 'error');
+            const none = document.createElement('span');
+            none.className = 'env-none';
+            none.textContent = 'No environment variables detected — ready to build.';
+            envInputArea.appendChild(none);
+            appendLog('No env vars needed. Click Build & Run when ready.', 'info');
           }
 
-          renderResults(d, result.status);
-
-          // Dot state
-          statusDot.classList.remove('active', 'error');
-          statusDot.classList.add(isSuccess ? 'active' : 'error');
-          setTimeout(() => statusDot.classList.remove('active', 'error'), 5000);
+          // Show the env panel
+          envPanel.classList.add('visible');
+          envPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
         } else {
           appendLog(`Error: ${result.message || 'Unknown error'}`, 'error');
-          statusDot.classList.add('error');
-          setTimeout(() => statusDot.classList.remove('error'), 3000);
         }
       } catch (err) {
         appendLog(`Network error: ${err.message}`, 'error');
-        statusDot.classList.add('error');
-        setTimeout(() => statusDot.classList.remove('error'), 3000);
       } finally {
-        setLoading(false);
+        setBtnLoading(analyzeBtn, false);
+        statusDot.classList.remove('active');
       }
     });
 
-    repoInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') deployBtn.click();
-    });
-  </script>
+    // ── Phase 2: Build & Run ──
+    buildBtn.addEventListener('click', async () => {
+      if (!analyzeData) { appendLog('No analysis data. Analyze a repo first.', 'error'); return; }
 
+      // Collect env var values
+      const envVars = {};
+      document.querySelectorAll('.env-input-field').forEach(input => {
+        const key = input.dataset.env;
+        const val = input.value.trim();
+        if (key && val) envVars[key] = val;
+      });
+
+      setBtnLoading(buildBtn, true);
+      statusDot.classList.add('active');
+      resultsPanel.classList.remove('visible');
+      buildBanner.style.display = 'none';
+      containerBanner.style.display = 'none';
+      errorSection.style.display = 'none';
+      healSection.style.display = 'none';
+
+      appendLog('Cloning repo & building Docker image...', 'warn');
+      if (Object.keys(envVars).length > 0) {
+        appendLog(`Injecting ${Object.keys(envVars).length} env var(s) into container`, 'info');
+      }
+
+      try {
+        const res = await fetch('/api/deploy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            repoUrl: analyzeData.repoUrl,
+            dockerfile: analyzeData.dockerfile,
+            fileTree: analyzeData.fileTree,
+            envVars,
+          }),
+        });
+        const result = await res.json();
+
+        if (res.ok && (result.status === 'success' || result.status === 'failed')) {
+          const d = result.data;
+          const ok = result.status === 'success';
+
+          // Build banner
+          buildBanner.style.display = 'flex';
+          buildBanner.className = 'build-banner';
+          if (ok) {
+            buildBanner.classList.add('success-banner');
+            buildBanner.innerHTML = `
+              <span class="banner-icon">✅</span>
+              <span>Build Successful!</span>
+              <span class="banner-meta">${d.attempts} attempt${d.attempts > 1 ? 's' : ''} · ${d.imageTag}</span>
+            `;
+            appendLog(`Build succeeded in ${d.attempts} attempt(s)! Image: ${d.imageTag}`, 'success');
+          } else {
+            buildBanner.classList.add('failed-banner');
+            buildBanner.innerHTML = `
+              <span class="banner-icon">❌</span>
+              <span>Build Failed after ${d.attempts} attempt${d.attempts > 1 ? 's' : ''}</span>
+              <span class="banner-meta">${d.imageTag}</span>
+            `;
+            appendLog(`Build failed after ${d.attempts} attempt(s).`, 'error');
+          }
+
+          // Container running banner
+          if (ok && d.containerName && d.containerPort) {
+            containerBanner.style.display = 'flex';
+            containerBanner.innerHTML = `
+              <span class="banner-icon">🌐</span>
+              <a href="http://localhost:${d.containerPort}" target="_blank">Open app at localhost:${d.containerPort}</a>
+              <span class="banner-meta">${d.containerName}</span>
+            `;
+            appendLog(`Container running! Open http://localhost:${d.containerPort}`, 'success');
+          } else if (ok && d.containerError) {
+            appendLog(`Container failed to start: ${d.containerError}`, 'error');
+          }
+
+          // Heal history
+          if (d.healHistory && d.healHistory.length > 0) {
+            healSection.style.display = 'block';
+            healTimeline.innerHTML = '';
+            d.healHistory.forEach((h, i) => {
+              const el = document.createElement('div');
+              el.className = 'heal-entry';
+              el.innerHTML = `
+                <div class="heal-entry-header">🔄 Attempt ${h.attempt} failed → Self-heal #${i + 1}</div>
+                <div class="heal-entry-reason">${escapeHtml(h.reasoning)}</div>
+              `;
+              healTimeline.appendChild(el);
+            });
+          }
+
+          // Final dockerfile
+          dockerfileCode2.textContent = d.dockerfile;
+
+          // Error log
+          if (!ok && d.lastError) {
+            errorSection.style.display = 'block';
+            errorBlock.textContent = d.lastError;
+          }
+
+          resultsPanel.classList.add('visible');
+          resultsPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+          statusDot.classList.remove('active', 'error');
+          statusDot.classList.add(ok ? 'active' : 'error');
+          setTimeout(() => statusDot.classList.remove('active', 'error'), 5000);
+        } else {
+          appendLog(`Error: ${result.message || 'Unknown error'}`, 'error');
+        }
+      } catch (err) {
+        appendLog(`Network error: ${err.message}`, 'error');
+      } finally {
+        setBtnLoading(buildBtn, false);
+        statusDot.classList.remove('active');
+      }
+    });
+
+    repoInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') analyzeBtn.click(); });
+  </script>
 </body>
 </html>

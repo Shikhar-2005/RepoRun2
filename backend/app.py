@@ -1,8 +1,9 @@
 """
 RepoRun — AI-Powered Deployment Server (Flask)
 
-Serves the frontend UI as static files and exposes
-POST /api/deploy to orchestrate the full AI pipeline.
+Two-phase pipeline:
+  Phase 1: POST /api/analyze  — fetch repo + AI analysis → return config with required_envs
+  Phase 2: POST /api/deploy   — build + run container with user-provided env vars
 """
 
 import logging
@@ -59,9 +60,9 @@ def health():
     })
 
 
-# ── Deploy endpoint ──
-@app.route("/api/deploy", methods=["POST"])
-def deploy():
+# ── Phase 1: Analyze (fetch repo + AI generate) ──
+@app.route("/api/analyze", methods=["POST"])
+def analyze():
     data = request.get_json(silent=True) or {}
     repo_url = data.get("repoUrl", "")
 
@@ -82,18 +83,55 @@ def deploy():
         logger.info("Generating infrastructure (files=%d)", len(file_tree))
         ai_config = generate_infrastructure(file_tree, readme_content)
 
-        # 3. Execute the build loop with self-healing
-        logger.info("Starting build loop for: %s", repo_url)
-        build_result = execute_build_loop(repo_url, ai_config, file_tree)
-
-        # 4. Return the combined result
-        status = "success" if build_result["status"] == "success" else "failed"
+        # Return the AI config so the frontend can show env var inputs
         return jsonify({
-            "status": status,
+            "status": "analyzed",
             "data": {
                 "detected_stack": ai_config["detected_stack"],
                 "required_envs": ai_config["required_envs"],
                 "build_command_explanation": ai_config["build_command_explanation"],
+                "dockerfile": ai_config["dockerfile"],
+                "fileTree": file_tree,
+            },
+        })
+
+    except Exception as e:
+        logger.error("Analyze failed: %s", e)
+        return jsonify({
+            "status": "error",
+            "message": str(e),
+        }), 500
+
+
+# ── Phase 2: Deploy (build + run with env vars) ──
+@app.route("/api/deploy", methods=["POST"])
+def deploy():
+    data = request.get_json(silent=True) or {}
+    repo_url = data.get("repoUrl", "")
+    dockerfile = data.get("dockerfile", "")
+    file_tree = data.get("fileTree", [])
+    env_vars = data.get("envVars", {})
+
+    if not repo_url or not dockerfile:
+        return jsonify({
+            "status": "error",
+            "message": 'Missing "repoUrl" or "dockerfile" in request body.',
+        }), 400
+
+    try:
+        # Build + run with env vars
+        logger.info("Starting build loop for: %s (envs=%d)", repo_url, len(env_vars))
+        build_result = execute_build_loop(
+            repo_url,
+            {"dockerfile": dockerfile},
+            file_tree,
+            env_vars=env_vars,
+        )
+
+        status = "success" if build_result["status"] == "success" else "failed"
+        return jsonify({
+            "status": status,
+            "data": {
                 "dockerfile": build_result["final_dockerfile"],
                 "imageTag": build_result["image_tag"],
                 "attempts": build_result["attempts"],
@@ -106,6 +144,9 @@ def deploy():
                     for h in build_result["heal_history"]
                 ],
                 "lastError": build_result.get("last_error"),
+                "containerName": build_result.get("container_name"),
+                "containerPort": build_result.get("container_port"),
+                "containerError": build_result.get("container_error"),
             },
         })
 

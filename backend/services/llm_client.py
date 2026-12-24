@@ -17,20 +17,24 @@ logger = logging.getLogger(__name__)
 _client = None
 
 
+# Gemini's OpenAI-compatible endpoint (free tier)
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+MODEL = "gemini-3.6-flash"
+
+
 def _get_client() -> OpenAI:
     """
-    Lazy-initialize the OpenAI client so the server can start
-    even when the API key isn't set yet. The missing-key error
-    will surface at request time instead of at import time.
+    Lazy-initialize the OpenAI-compatible client pointing at Google Gemini.
+    Uses the free-tier Gemini API via its OpenAI-compatible endpoint.
     """
     global _client
     if _client is None:
-        api_key = os.getenv("OPENAI_API_KEY")
+        api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
             raise RuntimeError(
-                "OPENAI_API_KEY is not set. Add it to your backend/.env file to enable AI features."
+                "GEMINI_API_KEY is not set. Add it to your backend/.env file to enable AI features."
             )
-        _client = OpenAI(api_key=api_key)
+        _client = OpenAI(api_key=api_key, base_url=GEMINI_BASE_URL)
     return _client
 
 
@@ -90,7 +94,7 @@ def generate_infrastructure(file_tree: list[str], readme_content: str) -> dict:
     )
 
     completion = _get_client().chat.completions.create(
-        model="gpt-4o-mini",
+        model=MODEL,
         response_format={"type": "json_object"},
         temperature=0.2,
         messages=[
@@ -138,7 +142,7 @@ def fix_infrastructure(error_log: str, current_dockerfile: str, file_tree: list[
     logger.info("Calling LLM for self-healing fix (error_len=%d)", len(error_log))
 
     completion = _get_client().chat.completions.create(
-        model="gpt-4o-mini",
+        model=MODEL,
         response_format={"type": "json_object"},
         temperature=0.2,
         messages=[
