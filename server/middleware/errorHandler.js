@@ -8,7 +8,8 @@ function errorHandler(err, _req, res, next) {
   const expose = err.expose === true;
   const message = expose ? err.message : 'Internal server error';
 
-  if (status >= 500) logger.error(err.message, { status, code: err.code, stack: err.stack });
+  // Expected failures have a clear message; only surprises need a stack trace.
+  if (!expose && status >= 500) logger.error(err.message, { status, code: err.code, stack: err.stack });
   else logger.warn(err.message, { status, code: err.code });
 
   res.status(status).json({

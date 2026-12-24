@@ -29,6 +29,9 @@ const DOCKERFILE_NAME = 'Dockerfile.reporun';
 const NOT_WEB_PORTS = new Set([RELAY_PORT, 5858, 9229, 9230, 24678, 35729]);
 const ENGINE_PROBLEM = /cannot connect to the docker daemon|error during connect|docker daemon is not running|no space left on device|toomanyrequests|failed to (?:do request|resolve source metadata|fetch).*(?:timeout|EOF|no such host|connection refused)|TLS handshake timeout/i;
 
+// Registries drop connections now and then; these are worth one more try.
+const NETWORK_PROBLEM = /failed to (?:do request|resolve source metadata|fetch|copy).*(?:timeout|EOF|reset|refused)|TLS handshake timeout|unexpected EOF/i;
+
 const reservedPorts = new Set();
 let nextPort = config.portRangeStart;
 
@@ -87,6 +90,15 @@ function releasePorts(runtime) {
   runtime.ports = [];
 }
 
+/** Run a docker command, trying once more after a network problem. */
+async function runDocker(args, options) {
+  const result = await run('docker', args, options);
+  if (result.code === 0 || result.timedOut || !NETWORK_PROBLEM.test(result.output)) return result;
+  options.onLine('The download was interrupted. Trying again…');
+  await sleep(3000, options.signal);
+  return run('docker', args, options);
+}
+
 // ── Build ────────────────────────────────────────────────────────────────
 
 /**
@@ -108,7 +120,7 @@ async function buildImage(runtime, { contextDir, dockerfile, dockerfilePath, onL
   }
 
   runtime.image = image;
-  const result = await run('docker', [
+  const result = await runDocker([
     'build', '--progress=plain', '--label', `com.reporun.instance=${INSTANCE}`, '-t', image, '-f', file, contextDir,
   ], { env: safeEnv({ DOCKER_BUILDKIT: '1' }), timeoutMs: config.buildTimeoutMs, onLine: onLog, signal });
 
@@ -405,7 +417,7 @@ async function runCompose(runtime, { dir, compose, envVars, onLog, signal }) {
   runtime.composeProject = projectName;
   runtime.composeDir = dir;
 
-  const result = await run('docker', [
+  const result = await runDocker([
     'compose', '--progress', 'plain', '--project-name', projectName, '--project-directory', dir, '-f', '-',
     'up', '--detach', '--build', '--remove-orphans',
   ], { cwd: dir, env: safeEnv(), input: JSON.stringify(project), timeoutMs: config.buildTimeoutMs, onLine: onLog, signal });
@@ -468,21 +480,13 @@ async function hasNewTraffic(runtime) {
 
 /** Connect a WebSocket to a shell in the container. */
 async function attachTerminal(containerId, ws, { onActivity = () => {} } = {}) {
-  const docker = await getDocker();
-  const exec = await docker.getContainer(containerId).exec({
-    Cmd: ['/bin/sh', '-c', 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'],
-    Env: ['TERM=xterm-256color'],
-    AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: true,
-  });
-  const stream = await exec.start({ hijack: true, stdin: true, Tty: true });
+  let exec = null;
+  let stream = null;
 
-  stream.on('data', (data) => { if (ws.readyState === ws.OPEN) ws.send(data); });
-  stream.on('end', () => ws.close(1000, 'Shell closed'));
-  stream.on('error', () => ws.close(1011, 'Shell error'));
-
-  ws.on('message', (raw) => {
-    let message;
-    try { message = JSON.parse(raw.toString()); } catch { return; }
+  // Listen from the start: the page may send its size, or the user may type,
+  // before the shell is ready.
+  const waiting = [];
+  const handle = (message) => {
     if (message.type === 'input' && typeof message.data === 'string') {
       onActivity();
       stream.write(message.data);
@@ -491,8 +495,29 @@ async function attachTerminal(containerId, ws, { onActivity = () => {} } = {}) {
       const rows = Math.min(Math.max(parseInt(message.rows, 10) || 24, 5), 200);
       exec.resize({ w: cols, h: rows }).catch(() => {});
     }
+  };
+  ws.on('message', (raw) => {
+    let message;
+    try { message = JSON.parse(raw.toString()); } catch { return; }
+    if (!message || typeof message !== 'object') return;
+    if (stream) handle(message);
+    else if (waiting.length < 100) waiting.push(message);
   });
-  ws.on('close', () => { stream.end('\u0004'); stream.destroy(); });
+  const closeShell = () => { if (stream) { stream.end('\u0004'); stream.destroy(); } };
+  ws.on('close', closeShell);
+
+  const docker = await getDocker();
+  exec = await docker.getContainer(containerId).exec({
+    Cmd: ['/bin/sh', '-c', 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'],
+    Env: ['TERM=xterm-256color'],
+    AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: true,
+  });
+  stream = await exec.start({ hijack: true, stdin: true, Tty: true });
+  stream.on('data', (data) => { if (ws.readyState === ws.OPEN) ws.send(data); });
+  stream.on('end', () => ws.close(1000, 'Shell closed'));
+  stream.on('error', () => ws.close(1011, 'Shell error'));
+  if (ws.readyState !== ws.OPEN) closeShell();
+  else waiting.splice(0).forEach(handle);
 }
 
 // ── Cleanup ──────────────────────────────────────────────────────────────

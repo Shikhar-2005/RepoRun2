@@ -71,6 +71,8 @@ const SERVICE_BY_NAME = [
 function scan(dir, detection = {}, rootDir = dir) {
   const found = new Map();
   for (const place of new Set([rootDir, dir])) {
+    // Some projects commit a .env with working development values.
+    for (const file of ['.env', '.env.development']) parseEnvFile(read(place, file), file, found, { onlyFilled: true });
     for (const file of ENV_FILES) parseEnvFile(read(place, file), file, found);
   }
   scanSource(dir, detection.language, found);
@@ -114,7 +116,7 @@ function isPlaceholder(value) {
   return /your[-_ ]|xxx|<[^>]*>|change[-_ ]?me|replace|placeholder|insert|\.\.\.|^(?:todo|secret|password|key)$/i.test(value);
 }
 
-function parseEnvFile(content, source, found) {
+function parseEnvFile(content, source, found, { onlyFilled = false } = {}) {
   let comment = null;
   for (const line of content.split('\n')) {
     const text = line.trim();
@@ -127,7 +129,9 @@ function parseEnvFile(content, source, found) {
       let value = match[2].trim();
       const quoted = value.match(/^(["'])(.*?)\1/);
       value = quoted ? quoted[2] : value.replace(/(?:^|\s+)#.*$/, '');
-      found.set(match[1], { source, description: comment, value: value || null, required: true });
+      if (!onlyFilled || (value && !isPlaceholder(value))) {
+        found.set(match[1], { source, description: comment, value: value || null, required: true });
+      }
     }
     comment = null;
   }
@@ -140,7 +144,8 @@ const GO_READS = /os\.Getenv\("([A-Za-z_][A-Za-z0-9_]*)"\)/g;
 
 function scanSource(dir, language, found) {
   const add = (name, required) => {
-    if (!found.has(name)) found.set(name, { source: 'source code', description: null, value: null, required });
+    // Single letters come from comments such as "process.env.X".
+    if (name.length > 1 && !found.has(name)) found.set(name, { source: 'source code', description: null, value: null, required });
   };
   // Code may handle a missing value itself, so only insist on well-known keys.
   const known = name => Boolean(SERVICE_LINKS[name]);

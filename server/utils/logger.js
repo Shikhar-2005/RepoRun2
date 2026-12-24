@@ -1,9 +1,9 @@
 /**
- * Structured logger for RepoRun.
+ * Structured logger.
  * Provides levelled, timestamped, JSON-friendly log output.
  */
 
-const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
+const LEVELS = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 };
 const currentLevel = LEVELS[process.env.LOG_LEVEL || 'info'] ?? LEVELS.info;
 
 function fmt(level, msg, meta = {}) {
