@@ -28,7 +28,7 @@ const NAMES = {
 function stackName(detection) {
   const language = NAMES[detection.language];
   const framework = NAMES[detection.framework];
-  if (!language) return 'Unknown';
+  if (!language) return (detection.monorepoPackages || []).length > 1 ? 'Several apps' : 'Unknown';
   return framework && framework !== language ? `${language} / ${framework}` : language;
 }
 
