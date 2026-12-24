@@ -1,146 +1,110 @@
 /**
- * RepoRun API Client — shared API communication layer
- * used by both the content script and popup.
+ * Shared by the GitHub page script and the popup.
+ *
+ * Web pages cannot reliably call a local server, so every request goes
+ * through the extension's background worker.
  */
 
-const REPORUN_API = (() => {
-  const DEFAULT_BASE_URL = 'http://localhost:3333';
+/* exported reporunApi, reporunEl */
 
-  /**
-   * Get the configured backend URL.
-   */
-  async function getBaseUrl() {
+const reporunApi = (() => {
+  async function send(message) {
+    let reply;
     try {
-      const result = await chrome.storage.local.get('backendUrl');
-      return result.backendUrl || DEFAULT_BASE_URL;
+      reply = await chrome.runtime.sendMessage(message);
     } catch {
-      return DEFAULT_BASE_URL;
+      throw new Error('The extension was updated. Reload this page and try again.');
     }
-  }
-
-  /**
-   * Make an API request.
-   */
-  async function request(endpoint, options = {}) {
-    const base = await getBaseUrl();
-    const url = `${base}${endpoint}`;
-
-    const response = await fetch(url, {
-      headers: { 'Content-Type': 'application/json', ...options.headers },
-      ...options,
-    });
-
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      const err = new Error(body.error?.message || `API error: ${response.status}`);
-      err.status = response.status;
-      err.code = body.error?.code;
-      throw err;
+    if (!reply || !reply.ok) {
+      const error = new Error((reply && reply.error) || 'The request failed.');
+      error.offline = Boolean(reply && reply.offline);
+      throw error;
     }
-
-    return response.json();
+    return reply.data;
   }
 
-  /**
-   * Check backend health.
-   */
-  async function healthCheck() {
-    try {
-      const data = await request('/api/health');
-      return { healthy: true, ...data };
-    } catch (err) {
-      return { healthy: false, error: err.message };
-    }
-  }
+  const request = (method, path, body) => send({ type: 'api', method, path, body });
 
   /**
-   * Analyze a repo without running it.
+   * Follow a session. Chrome may pause the background worker at any time, so
+   * the connection is reopened from the last event that was received.
+   * @returns {Function} call it to stop following
    */
-  async function analyzeRepo(repoUrl) {
-    return request('/api/repo/analyze', {
-      method: 'POST',
-      body: JSON.stringify({ repoUrl }),
-    });
-  }
+  function follow(sessionId, onEvent) {
+    let port = null;
+    let after = 0;
+    let closed = false;
+    let failures = 0;
+    let retry = null;
 
-  /**
-   * Start the full run pipeline. Returns sessionId immediately.
-   */
-  async function runRepo(repoUrl, overrides = {}) {
-    return request('/api/repo/run', {
-      method: 'POST',
-      body: JSON.stringify({ repoUrl, overrides }),
-    });
-  }
-
-  /**
-   * Subscribe to SSE progress stream for a session.
-   * Returns an EventSource instance.
-   */
-  async function subscribeProgress(sessionId, handlers = {}) {
-    const base = await getBaseUrl();
-    const es = new EventSource(`${base}/api/repo/status/${sessionId}`);
-
-    es.onmessage = (event) => {
+    function connect() {
       try {
-        const data = JSON.parse(event.data);
-        if (handlers.onMessage) handlers.onMessage(data);
-
-        // Route to specific handlers
-        if (data.type === 'step' && handlers.onStep) handlers.onStep(data);
-        if (data.type === 'ready' && handlers.onReady) handlers.onReady(data);
-        if (data.type === 'error' && handlers.onError) handlers.onError(data);
-        if (data.type === 'resolution_needed' && handlers.onResolution) handlers.onResolution(data);
-        if (data.type === 'build_log' && handlers.onBuildLog) handlers.onBuildLog(data);
-        if (data.type === 'run_log' && handlers.onRunLog) handlers.onRunLog(data);
-        // Handle initial status message — if session already ready, fire onReady
-        if (data.type === 'status' && data.status === 'ready' && data.previewUrl && handlers.onReady) {
-          handlers.onReady({ previewUrl: data.previewUrl, terminalUrl: data.terminalUrl, ports: data.ports });
-        }
-      } catch (e) {
-        console.error('[RepoRun] SSE parse error:', e);
+        port = chrome.runtime.connect({ name: 'progress' });
+      } catch {
+        onEvent({ type: 'error', message: 'The extension was updated. Reload this page to continue.' });
+        return;
       }
-    };
+      port.onMessage.addListener((message) => {
+        if (message.gone) {
+          close();
+          onEvent({ type: 'stopped', message: 'This session has ended.' });
+          return;
+        }
+        failures = 0;
+        if (message.id) after = message.id;
+        onEvent(message.event);
+        if (message.event.type === 'stopped') close();
+      });
+      port.onDisconnect.addListener(() => {
+        if (closed) return;
+        failures += 1;
+        if (failures > 5) {
+          close();
+          onEvent({ type: 'error', message: 'Lost the connection to the RepoRun2 server.' });
+        } else {
+          retry = setTimeout(connect, failures * 1000);
+        }
+      });
+      port.postMessage({ sessionId, after });
+    }
 
-    es.onerror = (err) => {
-      if (handlers.onError) handlers.onError({ type: 'error', message: 'Connection lost' });
-    };
+    // Messages keep the background worker awake during long builds.
+    const ping = setInterval(() => { try { port.postMessage({ ping: true }); } catch { /* reconnecting */ } }, 20000);
 
-    return es;
-  }
+    function close() {
+      closed = true;
+      clearInterval(ping);
+      clearTimeout(retry);
+      if (port) port.disconnect();
+    }
 
-  /**
-   * Submit resolutions for a paused session.
-   */
-  async function submitResolution(sessionId, resolutions) {
-    return request(`/api/resolution/${sessionId}`, {
-      method: 'POST',
-      body: JSON.stringify({ resolutions }),
-    });
-  }
-
-  /**
-   * Get all active sessions.
-   */
-  async function getSessions() {
-    return request('/api/sessions');
-  }
-
-  /**
-   * Stop a session.
-   */
-  async function stopSession(sessionId) {
-    return request(`/api/session/${sessionId}`, { method: 'DELETE' });
+    connect();
+    return close;
   }
 
   return {
-    getBaseUrl,
-    healthCheck,
-    analyzeRepo,
-    runRepo,
-    subscribeProgress,
-    submitResolution,
-    getSessions,
-    stopSession,
+    getSettings: () => send({ type: 'get-settings' }),
+    saveSettings: serverUrl => send({ type: 'save-settings', serverUrl }),
+    health: () => request('GET', '/api/health'),
+    analyze: repoUrl => request('POST', '/api/repo/analyze', { repoUrl }),
+    run: (repoUrl, options = {}) => request('POST', '/api/repo/run', { repoUrl, ...options }),
+    answer: (sessionId, resolutions) => request('POST', `/api/resolution/${sessionId}`, { resolutions }),
+    sessions: () => request('GET', '/api/sessions'),
+    stop: sessionId => request('DELETE', `/api/session/${sessionId}`),
+    follow,
   };
 })();
+
+/** Create an element. Text is always inserted as text, never as HTML. */
+function reporunEl(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (name === 'class') node.className = value;
+    else if (name.startsWith('on')) node.addEventListener(name.slice(2), value);
+    else if (name in node) node[name] = value;
+    else node.setAttribute(name, value);
+  }
+  node.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
+  return node;
+}

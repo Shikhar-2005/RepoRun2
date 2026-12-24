@@ -3,19 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>RepoRun — Dashboard</title>
-  <meta name="description" content="RepoRun Dashboard — Monitor and manage your running GitHub repo sessions">
+  <title>RepoRun2 — Dashboard</title>
+  <link rel="icon" href="data:,">
+  <meta name="description" content="RepoRun2 Dashboard — Monitor and manage your running GitHub repo sessions">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 
-  <!-- xterm.js for terminal -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css">
-  <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
+  <link rel="stylesheet" href="/vendor/xterm.css">
 
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="/dashboard/styles.css">
 </head>
 <body>
 
@@ -41,7 +39,7 @@
               </linearGradient>
             </defs>
           </svg>
-          <h1 class="logo-text">RepoRun</h1>
+          <h1 class="logo-text"><a href="/">RepoRun2</a></h1>
         </div>
         <span class="header-badge">Dashboard</span>
       </div>
@@ -69,12 +67,15 @@
       <section class="section" id="sessions-section">
         <div class="section-header">
           <h2 class="section-title">Active Sessions</h2>
-          <button class="btn-refresh" id="refresh-btn" title="Refresh">
+          <div class="section-actions">
+          <button class="btn-back" id="clear-cache-btn" title="Forget the saved setups of repositories you ran before">Clear saved setups</button>
+          <button class="btn-refresh" id="refresh-btn" title="Refresh" aria-label="Refresh">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="23 4 23 10 17 10"/>
               <path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/>
             </svg>
           </button>
+          </div>
         </div>
 
         <!-- Empty State -->
@@ -89,8 +90,7 @@
           </div>
           <h3 class="empty-title">No active sessions</h3>
           <p class="empty-desc">
-            Visit any GitHub repo and click <strong>▶ Run this repo</strong> to get started.
-            <br>The repo will be analyzed, containerized, and launched automatically.
+            Paste a link on the <a href="/">homepage</a>, or click <strong>▶ Run this repo</strong> on any GitHub page with the browser extension.
           </p>
         </div>
 
@@ -133,8 +133,8 @@
             <span class="info-value" id="detail-status">—</span>
           </div>
           <div class="info-card">
-            <span class="info-label">Port</span>
-            <span class="info-value" id="detail-port">—</span>
+            <span class="info-label">Stack</span>
+            <span class="info-value" id="detail-stack">—</span>
           </div>
           <div class="info-card">
             <span class="info-label">Preview</span>
@@ -146,18 +146,21 @@
           </div>
         </div>
 
+        <p class="detail-message" id="detail-message" role="status" hidden></p>
+        <div id="detail-questions"></div>
+
         <!-- Live Preview iframe -->
         <div class="preview-frame-container" id="preview-container" style="display:none;">
           <div class="preview-header">
             <span class="preview-label">Live Preview</span>
-            <button class="preview-reload" id="preview-reload" title="Reload">
+            <button class="preview-reload" id="preview-reload" title="Reload" aria-label="Reload preview">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                 <polyline points="23 4 23 10 17 10"/>
                 <path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/>
               </svg>
             </button>
           </div>
-          <iframe class="preview-frame" id="preview-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+          <iframe class="preview-frame" id="preview-frame" title="Live preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
         </div>
 
         <!-- Terminal -->
@@ -174,10 +177,31 @@
           </div>
           <div id="terminal" class="terminal-view"></div>
         </div>
+
+        <!-- Self-heal history -->
+        <div class="terminal-container" id="heal-container" hidden>
+          <div class="terminal-header"><span class="terminal-label">Self-Heal History</span></div>
+          <div class="heal-list" id="heal-list"></div>
+        </div>
+
+        <!-- Logs -->
+        <div class="terminal-container">
+          <div class="terminal-header"><span class="terminal-label">Logs</span></div>
+          <pre class="log-view" id="log-view" tabindex="0"></pre>
+        </div>
+
+        <!-- Dockerfile -->
+        <details class="terminal-container" id="dockerfile-container" hidden>
+          <summary class="terminal-header"><span class="terminal-label" id="dockerfile-label">Container setup</span></summary>
+          <pre class="log-view" id="dockerfile-view" tabindex="0"></pre>
+        </details>
       </section>
     </main>
   </div>
 
-  <script src="app.js"></script>
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/addon-fit.js"></script>
+  <script src="/common.js"></script>
+  <script src="/dashboard/app.js"></script>
 </body>
 </html>

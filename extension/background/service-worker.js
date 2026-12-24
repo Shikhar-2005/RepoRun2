@@ -1,85 +1,106 @@
 /**
- * RepoRun — Background Service Worker
- *
- * Handles extension lifecycle events, cross-script messaging,
- * and session tracking in chrome.storage.local.
+ * Background worker: the only part of the extension that talks to the
+ * RepoRun2 server.
  */
 
-// ── Listen for messages from content script / popup ──
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  switch (message.type) {
-    case 'GET_SESSIONS':
-      chrome.storage.local.get('sessions', (data) => {
-        sendResponse({ sessions: data.sessions || [] });
-      });
-      return true; // async response
+const DEFAULT_URL = 'http://localhost:3333';
+const ALLOWED = /^\/api\/(?:health|sessions|repo\/(?:analyze|run)|(?:resolution|session)\/[\w-]+)$/;
 
-    case 'ADD_SESSION':
-      chrome.storage.local.get('sessions', (data) => {
-        const sessions = data.sessions || [];
-        sessions.unshift(message.session);
-        chrome.storage.local.set({ sessions: sessions.slice(0, 50) });
-        sendResponse({ success: true });
-      });
-      return true;
+/** Accept only a server on this computer; return its clean address. */
+function localUrl(value) {
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  if (url.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(url.hostname)) return null;
+  return url.origin;
+}
 
-    case 'REMOVE_SESSION':
-      chrome.storage.local.get('sessions', (data) => {
-        const sessions = (data.sessions || []).filter(s => s.id !== message.sessionId);
-        chrome.storage.local.set({ sessions });
-        sendResponse({ success: true });
-      });
-      return true;
+async function serverUrl() {
+  const saved = await chrome.storage.local.get('serverUrl');
+  return localUrl(saved.serverUrl) || DEFAULT_URL;
+}
 
-    case 'GET_SETTINGS':
-      chrome.storage.local.get(['backendUrl'], (data) => {
-        sendResponse({
-          backendUrl: data.backendUrl || 'http://localhost:3333',
-        });
-      });
-      return true;
-
-    case 'SET_SETTINGS':
-      chrome.storage.local.set({
-        backendUrl: message.backendUrl,
-      }, () => {
-        sendResponse({ success: true });
-      });
-      return true;
-
-    case 'HEALTH_CHECK':
-      fetch(`${message.backendUrl || 'http://localhost:3333'}/api/health`)
-        .then(res => res.json())
-        .then(data => sendResponse({ healthy: true, ...data }))
-        .catch(err => sendResponse({ healthy: false, error: err.message }));
-      return true;
-
-    default:
-      sendResponse({ error: 'Unknown message type' });
-  }
-});
-
-// ── Badge & notification on session ready ──
-chrome.runtime.onMessage.addListener((message) => {
-  if (message.type === 'SESSION_READY') {
-    chrome.action.setBadgeText({ text: '✓' });
-    chrome.action.setBadgeBackgroundColor({ color: '#22c55e' });
-
-    // Clear badge after 5 seconds
-    setTimeout(() => {
-      chrome.action.setBadgeText({ text: '' });
-    }, 5000);
-  }
-});
-
-// ── Install / update ──
-chrome.runtime.onInstalled.addListener((details) => {
-  if (details.reason === 'install') {
-    // Set default settings
-    chrome.storage.local.set({
-      backendUrl: 'http://localhost:3333',
-      sessions: [],
+async function callApi({ method = 'GET', path, body }) {
+  if (!ALLOWED.test(path)) return { ok: false, error: 'Unknown request.' };
+  const base = await serverUrl();
+  let response;
+  try {
+    response = await fetch(`${base}${path}`, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
     });
-    console.log('[RepoRun] Extension installed');
+  } catch {
+    return { ok: false, offline: true, error: `Cannot reach the RepoRun2 server at ${base}. Start it with "npm start" and try again.` };
   }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) return { ok: false, error: (data.error && data.error.message) || `Request failed (${response.status})` };
+  return { ok: true, data };
+}
+
+async function handle(message) {
+  switch (message.type) {
+    case 'api':
+      return callApi(message);
+    case 'get-settings':
+      return { ok: true, data: { serverUrl: await serverUrl(), version: chrome.runtime.getManifest().version } };
+    case 'save-settings': {
+      const url = localUrl(message.serverUrl);
+      if (!url) return { ok: false, error: 'Use an address on this computer, such as http://localhost:3333' };
+      await chrome.storage.local.set({ serverUrl: url });
+      return { ok: true, data: { serverUrl: url } };
+    }
+    default:
+      return { ok: false, error: 'Unknown message.' };
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) return false;
+  handle(message).then(sendResponse, err => sendResponse({ ok: false, error: err.message }));
+  return true; // the answer comes later
 });
+
+// ── Live progress ──
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'progress' || port.sender.id !== chrome.runtime.id) return;
+  const controller = new AbortController();
+  port.onDisconnect.addListener(() => controller.abort());
+  port.onMessage.addListener((message) => {
+    if (message.sessionId) stream(port, message, controller.signal).catch(() => {}).finally(() => port.disconnect());
+  });
+});
+
+async function stream(port, { sessionId, after }, signal) {
+  if (!/^[\w-]+$/.test(sessionId)) return;
+  const response = await fetch(`${await serverUrl()}/api/repo/status/${sessionId}?after=${Number(after) || 0}`, { signal });
+  if (response.status === 404) {
+    port.postMessage({ gone: true });
+    return;
+  }
+  if (!response.ok) return;
+
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    buffer += value;
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop();
+    for (const block of blocks) {
+      const data = block.match(/^data: (.*)$/m);
+      if (!data) continue; // a keep-alive comment
+      const event = JSON.parse(data[1]);
+      const id = block.match(/^id: (\d+)$/m);
+      port.postMessage({ id: id ? Number(id[1]) : 0, event });
+      if (event.type === 'ready') showBadge();
+    }
+  }
+}
+
+function showBadge() {
+  chrome.action.setBadgeText({ text: '✓' });
+  chrome.action.setBadgeBackgroundColor({ color: '#22c55e' });
+  setTimeout(() => chrome.action.setBadgeText({ text: '' }), 5000);
+}

@@ -1,5 +1,5 @@
 /* ─────────────────────────────────────────────────────────────────────────
-   RepoRun — Content Script Styles
+   RepoRun2 — Content Script Styles
    Injected on GitHub pages alongside the Run button and modal.
    ───────────────────────────────────────────────────────────────────────── */
 
@@ -867,3 +867,11 @@
   font-weight: 500;
 }
 
+
+/* ── Additions ── */
+.reporun-slot { display: inline-flex; align-items: center; }
+.reporun-overlay [hidden] { display: none; }
+.reporun-resolution-field { border: 0; margin: 0; padding: 0; min-width: 0; }
+.reporun-error-detail { max-height: 220px; margin: 0 0 16px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reporun-overlay :focus-visible, .reporun-btn:focus-visible { outline: 2px solid #8b5cf6; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .reporun-overlay *, .reporun-btn { animation-duration: 0.01ms !important; transition: none !important; } }

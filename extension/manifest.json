@@ -1,22 +1,27 @@
 {
   "manifest_version": 3,
-  "name": "RepoRun",
-  "version": "1.0.0",
-  "description": "One-click setup for any GitHub repo. Click ▶ Run and get a working, running instance — no local setup required.",
+  "name": "RepoRun2",
+  "version": "2.0.0",
+  "description": "Run any GitHub repository in Docker with one click. Needs the RepoRun2 server running on this computer.",
   "permissions": [
-    "activeTab",
     "storage"
   ],
   "host_permissions": [
-    "https://github.com/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
   ],
   "content_scripts": [
     {
-      "matches": ["https://github.com/*"],
-      "js": ["lib/api.js", "content/content.js"],
-      "css": ["content/content.css"],
+      "matches": [
+        "https://github.com/*"
+      ],
+      "js": [
+        "lib/api.js",
+        "content/content.js"
+      ],
+      "css": [
+        "content/content.css"
+      ],
       "run_at": "document_idle"
     }
   ],

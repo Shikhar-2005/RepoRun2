@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>RepoRun</title>
+  <title>RepoRun2</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
@@ -21,7 +21,7 @@
             </linearGradient>
           </defs>
         </svg>
-        <span class="popup-brand">RepoRun</span>
+        <span class="popup-brand">RepoRun2</span>
       </div>
       <div class="popup-status" id="status-indicator">
         <span class="status-dot" id="status-dot"></span>
@@ -49,25 +49,27 @@
     <section class="popup-section popup-settings">
       <h3 class="section-title">Settings</h3>
       <div class="setting-row">
-        <label class="setting-label" for="backend-url">Backend URL</label>
+        <label class="setting-label" for="backend-url">Server address</label>
         <div class="setting-input-wrap">
           <input type="text" id="backend-url" class="setting-input" placeholder="http://localhost:3333" spellcheck="false"/>
-          <button class="setting-save" id="save-settings" title="Save">
+          <button class="setting-save" id="save-settings" title="Save" aria-label="Save">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5">
               <polyline points="20 6 9 17 4 12"/>
             </svg>
           </button>
         </div>
+        <p class="sessions-hint" id="settings-error" role="alert"></p>
       </div>
     </section>
 
     <!-- Footer -->
     <footer class="popup-footer">
-      <a href="http://localhost:3333/dashboard" target="_blank" class="footer-link">Open Dashboard</a>
-      <span class="footer-version">v1.0.0</span>
+      <a href="http://localhost:3333/dashboard/" target="_blank" class="footer-link">Open Dashboard</a>
+      <span class="footer-version" id="version"></span>
     </footer>
   </div>
 
+  <script src="../lib/api.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
